@@ -1,0 +1,57 @@
+# Excali Sketch
+
+Excali Sketch is a standalone macOS app that serves the official open-source Excalidraw editor on loopback and shares a diagram library with coding agents through MCP. It requires macOS 14 or later. The app bundles the editor and its runtime, so the installed app opens without a package manager, developer tools, or an internet connection.
+
+The same source builds **Excalidraw Local** for direct distribution. The sections below describe that variant, followed by the Mac App Store build.
+
+## Open the app
+
+Open **Excalidraw Local.app** from a permanent location such as Applications. The default editor address is `http://127.0.0.1:3077/`. Use **Open Editor** to draw in your browser and **Save to Library** to save the scene. The **Diagrams** tab can open, import, and export native `.excalidraw` files. Keep the app running to serve the editor. MCP clients can read and save diagrams independently of the editor.
+
+The default library is `~/Library/Application Support/Excalidraw Local/Diagrams`. Back up this folder to retain your diagrams. Updates leave the library in place. Excalidraw Local serves a single-user editor with no cloud accounts or live collaboration. The editor's content security policy limits network requests to the local origin.
+
+## Connect an MCP client
+
+Open **MCP Setup** in the app and copy the command or JSON for your client. The app inserts the actual path to its bundled helper. If you move the app after configuring clients, update the path in their configurations.
+
+- **Codex** runs `codex mcp add excalidraw-local -- '<absolute helper path>'`. The Codex VS Code extension can use the same configuration. [Codex MCP documentation](https://developers.openai.com/codex/mcp)
+- **Claude Code** runs `claude mcp add --scope user --transport stdio excalidraw-local -- '<absolute helper path>'`. This also applies to local Claude Code sessions in VS Code. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+- **VS Code** supports an editor-managed `.vscode/mcp.json` or user configuration with a top-level `servers` object. For Copilot's portable workspace `.mcp.json` and extensions that use a top-level `mcpServers` object, copy **Other Clients**. Merge the generated entry with any existing servers. [VS Code MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
+
+Try this prompt. “Create an editable Excalidraw diagram showing Request → Process → Response. Give me the local editor link.”
+
+| Tool | Operation |
+| --- | --- |
+| `get_server_status` | Get the editor URL, connection status, and active editor version |
+| `create_diagram` | Create labeled shapes and arrows, with optional coordinates |
+| `list_diagrams` | Find saved diagrams, with pagination |
+| `get_diagram` | Read a scene and its revision. Request `includeFiles` when you need embedded image data. An update without `files` retains attachments |
+| `save_scene` | Save complete version 2 Excalidraw JSON. Replacing a diagram requires its ID and current revision |
+
+The bundled helper uses standard I/O and runs on the same Mac as the app. For a remote VS Code workspace, configure a local client session if you want to use this Mac's library.
+
+## Update the editor
+
+Choose **Check for Updates** in **Server**. Excalidraw Local checks the official [Excalidraw npm package](https://www.npmjs.com/package/@excalidraw/excalidraw) for a stable release. Install downloads the selected package, verifies its registry integrity record, and builds the browser assets with the bundled runtime. The active version switches only after the build is validated. **Roll Back** switches to the previous available release. Reopen the editor to use the selected version.
+
+## Build and verify
+
+The pinned dependencies use the Swift 6.4 toolchain. The build was verified with Xcode 27.2 and requires network access on the first run. Build a universal app for Apple silicon and Intel with:
+
+```sh
+./scripts/package-app.sh
+```
+
+Use `./scripts/package-app.sh --native` for the current architecture only. The script verifies the bundled runtime against pinned checksums, uses the checked-in dependency locks, and produces an app and zip in `dist/`.
+
+Run `swift test` to verify diagram storage, revision conflicts, and server behavior. Run `node scripts/smoke-app.mjs "dist/Excalidraw Local.app"` with Node.js 22 or later and Chrome to check MCP and browser editing against the packaged app. The build is ad-hoc signed by default for local use. Set `SIGN_IDENTITY` to a Developer ID Application identity to sign for distribution, then notarize the finished app before distributing it to other users.
+
+Excalidraw Local wraps [Excalidraw](https://github.com/excalidraw/excalidraw) and uses the official [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk).
+
+## Mac App Store build
+
+The sandboxed Store variant ships editor updates with the app and uses authenticated Streamable HTTP for local MCP clients. See [Mac App Store release instructions](packaging/store/Release.md) for signing and packaging.
+
+## Privacy and support
+
+The GitHub Pages source lives in `docs/` and is published from `main`. It includes the [privacy policy](docs/privacy/index.html) and [support contact](docs/support/index.html).
