@@ -252,7 +252,7 @@ final class AppModel {
             picker.nameFieldStringValue = diagram.title.replacingOccurrences(of: "/", with: "-") + ".excalidraw"
             picker.prompt = "Export"
             if picker.runModal() == .OK, let url = picker.url {
-                try record.scene.write(to: url, options: .atomic)
+                try DiagramLibrary.fileBytes(record.scene).write(to: url, options: .atomic)
             }
         } catch {
             errorMessage = error.localizedDescription

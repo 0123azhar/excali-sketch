@@ -88,6 +88,9 @@ struct DiagramFileTests {
         try library.export(saved.id, to: file)
         #expect(throws: DiagramError.self) { try library.export(saved.id, to: file) }
         try library.export(saved.id, to: file, overwrite: true)
+        let written = try String(contentsOf: file, encoding: .utf8)          // reviewable in git: one key per line
+        #expect(written.hasPrefix("{\n") && written.hasSuffix("}\n") && written.split(separator: "\n").count > 5)
+        #expect(written.range(of: "\"appState\"")!.lowerBound < written.range(of: "\"elements\"")!.lowerBound)
         #expect(throws: DiagramError.self) {
             try library.export(saved.id, to: workspace.root.appending(path: "missing/out.excalidraw"))
         }

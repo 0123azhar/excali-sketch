@@ -32,7 +32,7 @@ Try this prompt. “Create an editable Excalidraw diagram showing Request → Pr
 | `import_file` | Bundled helper only. Save a local `.excalidraw` file by absolute path, so large scenes need not pass through the conversation. Include `id` and `revision` to replace a diagram |
 | `export_diagram` | Bundled helper only. Write a diagram to a local `.excalidraw` file, for example in a repository. Replaces an existing file only with `overwrite` |
 
-`create_diagram`, `save_scene`, `import_file`, and `render_diagram` also return `warnings` for problems the editor loads silently but draws wrongly: duplicate element IDs, references to missing elements, and bound arrows whose ends sit more than 40 units from their element.
+`create_diagram`, `save_scene`, `import_file`, and `render_diagram` also return `warnings` for problems the editor loads silently but draws wrongly: duplicate element IDs (and arrows bound to one), references to missing elements, bound arrows whose ends sit more than 40 units from their element, and labels larger than their shape. `export_diagram` and the app's **Export** write indented JSON with sorted keys, so a diagram kept in a repository diffs line by line.
 
 The bundled helper uses standard I/O and runs on the same Mac as the app. It runs as your user, so it can read and write the file paths you give it. The Mac App Store build's HTTP route has no file-path tools. For a remote VS Code workspace, configure a local client session if you want to use this Mac's library.
 

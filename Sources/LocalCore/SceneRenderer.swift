@@ -237,12 +237,29 @@ public enum SceneRenderer {
         }
     }
 
-    private static func text(_ element: [String: Any], frame: CGRect, color: CGColor, in context: CGContext) {
-        guard let string = element["text"] as? String, !string.isEmpty else { return }
+    private static func font(of element: [String: Any]) -> (font: CTFont, lineHeight: CGFloat) {
         let size = max(1, number(element["fontSize"]) ?? 20)
-        let lineHeight = size * (number(element["lineHeight"]) ?? 1.25)
         let family = number(element["fontFamily"]) ?? 5
         let font = CTFontCreateWithName((family == 3 || family == 8 ? "Menlo" : "Helvetica") as CFString, size, nil)
+        return (font, size * (number(element["lineHeight"]) ?? 1.25))
+    }
+
+    /// The size a text element's lines take when drawn: the widest line by the line count. Excalidraw's hand-drawn font
+    /// is wider than the renderer's, so the width is a lower bound.
+    static func textSize(_ element: [String: Any]) -> CGSize {
+        guard let string = element["text"] as? String, !string.isEmpty else { return .zero }
+        let (font, lineHeight) = font(of: element)
+        let lines = string.components(separatedBy: "\n")
+        let width = lines.map { line -> CGFloat in
+            let attributed = NSAttributedString(string: line, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil))
+        }.max() ?? 0
+        return CGSize(width: width, height: CGFloat(lines.count) * lineHeight)
+    }
+
+    private static func text(_ element: [String: Any], frame: CGRect, color: CGColor, in context: CGContext) {
+        guard let string = element["text"] as? String, !string.isEmpty else { return }
+        let (font, lineHeight) = font(of: element)
         let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font)
         let align = element["textAlign"] as? String ?? "left"
         context.setLineDash(phase: 0, lengths: [])

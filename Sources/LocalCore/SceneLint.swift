@@ -2,7 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Structural problems the Excalidraw editor loads without complaint but draws wrongly: duplicate IDs, references to
-/// elements that do not exist, and bound arrows whose ends no longer reach the element they are bound to.
+/// elements that do not exist, bound arrows whose ends no longer reach the element they are bound to, and labels too big
+/// for their shape.
 public enum SceneLint {
     public static let defaultLimit = 20
     /// How far, in scene units, a bound arrow end may sit from its element before it counts as detached.
@@ -37,8 +38,12 @@ public enum SceneLint {
                     found.append("\(kind) \"\(id)\" lists bound element \"\(target)\", which does not exist.")
                 }
             }
-            if let container = element["containerId"] as? String, byID[container] == nil {
-                found.append("Text \"\(id)\" belongs to container \"\(container)\", which does not exist.")
+            if let container = element["containerId"] as? String {
+                if let box = byID[container] {
+                    if let overflow = overflow(of: element, in: box) { found.append("Text \"\(id)\" \(overflow)") }
+                } else {
+                    found.append("Text \"\(id)\" belongs to container \"\(container)\", which does not exist.")
+                }
             }
             if let frame = element["frameId"] as? String, byID[frame] == nil {
                 found.append("\(kind) \"\(id)\" is in frame \"\(frame)\", which does not exist.")
@@ -50,6 +55,12 @@ public enum SceneLint {
                 guard let binding = element[key] as? [String: Any], let target = binding["elementId"] as? String else { continue }
                 guard let other = byID[target] else {
                     found.append("Arrow \"\(id)\" is bound to \"\(target)\", which does not exist.")
+                    continue
+                }
+                // With two elements sharing the ID, the distance would be measured to whichever one comes first: a
+                // misleading number. Name the real cause instead.
+                guard !duplicates.contains(target) else {
+                    found.append("Arrow \"\(id)\" is bound to \"\(target)\", an ID more than one element uses; give each element its own ID.")
                     continue
                 }
                 guard let point = end == "starts" ? points.first : points.last,
@@ -65,5 +76,19 @@ public enum SceneLint {
         }
         guard found.count > limit else { return found }
         return Array(found.prefix(limit)) + ["… and \(found.count - limit) more."]
+    }
+
+    /// Why a bound label spills out of its shape, or nil when it fits. Arrow labels have no box to fit and are skipped.
+    /// Excalidraw does not grow a shape when a saved scene's label is too big, so the label is drawn across its edge.
+    static func overflow(of text: [String: Any], in container: [String: Any]) -> String? {
+        guard text["type"] as? String == "text", !SceneRenderer.isLinear(container),
+              let box = SceneRenderer.bounds(of: container), box.width > 0, box.height > 0 else { return nil }
+        let needed = SceneRenderer.textSize(text)
+        let padding: CGFloat = 10                   // Excalidraw keeps 5 units of padding on each side of a bound label
+        guard needed.width > box.width - padding + 1 || needed.height > box.height - padding + 1 else { return nil }
+        let containerID = container["id"] as? String ?? "?"
+        return "needs at least \(Int(needed.width.rounded(.up)) + Int(padding))×\(Int(needed.height.rounded(.up)) + Int(padding)) "
+            + "but its container \"\(containerID)\" is \(Int(box.width.rounded()))×\(Int(box.height.rounded())); "
+            + "enlarge the container or shorten the label."
     }
 }
