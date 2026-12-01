@@ -21,7 +21,7 @@ let package = Package(
             .product(name: "NIOPosix", package: "swift-nio"),
             .product(name: "NIOHTTP1", package: "swift-nio")
         ]),
-        .executableTarget(name: "ExcalidrawLocal", dependencies: ["LocalCore", "LocalHTTP"]),
+        .executableTarget(name: "ExcalidrawLocal", dependencies: ["LocalCore", "LocalHTTP", "LocalMCP"]),
         .executableTarget(name: "ExcalidrawMCP", dependencies: [
             "LocalCore", "LocalMCP",
             .product(name: "MCP", package: "swift-sdk")

@@ -1,4 +1,5 @@
 import LocalCore
+import LocalMCP
 import SwiftUI
 
 struct IntegrationsView: View {
@@ -66,6 +67,8 @@ struct IntegrationsView: View {
                     if let link = client.link { Link("Client Documentation", destination: link) }
                 }
             }
+            CapabilitiesPanel()
+            SharedFoldersPanel(model: model)
             Panel {
                 PanelHeading(title: "Test the Connection", icon: "checkmark.circle")
                 Text("Ask your agent to create a diagram showing Request → Process → Response, then refresh the Diagrams tab.")
@@ -124,5 +127,80 @@ struct IntegrationsView: View {
             return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
         }
         #endif
+    }
+}
+
+/// Lists every MCP tool in plain language, grouped by what it helps you do.
+struct CapabilitiesPanel: View {
+    var body: some View {
+        Panel {
+            PanelHeading(title: "What Agents Can Do", icon: "wand.and.sparkles")
+            Text("Once connected, an agent can use these tools on your diagram library. Ask in your own words, or name a tool to be specific.")
+                .font(.callout).foregroundStyle(.secondary)
+            let capabilities = MCPCapability.all
+            ForEach(MCPCapability.Group.allCases, id: \.self) { group in
+                let members = capabilities.filter { $0.group == group }
+                if !members.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(group.rawValue.uppercased())
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(members) { CapabilityRow(capability: $0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct CapabilityRow: View {
+    let capability: MCPCapability
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: capability.symbol)
+                .foregroundStyle(.tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(capability.title).font(.callout.weight(.semibold))
+                    Text(capability.tool)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Text(capability.summary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The folders `import_file` and `export_diagram` may use. Agents cannot reach any other file path.
+private struct SharedFoldersPanel: View {
+    let model: AppModel
+
+    var body: some View {
+        Panel {
+            PanelHeading(title: "Folders Agents Can Use", icon: "folder.badge.person.crop")
+            Text("Agents can import and export .excalidraw files only inside these folders. Add a project or repository folder to let them keep diagrams next to code.")
+                .font(.callout).foregroundStyle(.secondary)
+            ForEach(model.agentFolders) { folder in
+                HStack {
+                    Image(systemName: "folder").foregroundStyle(.tint).accessibilityHidden(true)
+                    Text(folder.path).font(.callout).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Remove", systemImage: "minus.circle") { model.removeAgentFolder(folder) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .help("Stop sharing \(folder.path)")
+                }
+            }
+            Button("Add Folder…", systemImage: "plus") { model.addAgentFolder() }
+        }
     }
 }

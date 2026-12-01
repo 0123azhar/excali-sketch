@@ -97,7 +97,8 @@ try {
   assert.equal(initialized.protocolVersion, "2025-11-25");
   sendMCP({ method: "notifications/initialized" });
   const tools = await call("tools/list");
-  assert.equal(tools.tools.length, 9);
+  assert.equal(tools.tools.length, 10);
+  assert(tools.tools.some((entry) => entry.name === "create_c4_model"));
   const tool = async (name, args = {}) => {
     const result = await call("tools/call", { name, arguments: args });
     assert.equal(result.isError, false, result.content[0]?.text);
@@ -117,6 +118,14 @@ try {
   assert.equal(rendered.content[0].mimeType, "image/png");
   assert.deepEqual(JSON.parse(rendered.content[1].text).warnings, []);
   assert.equal((await tool("get_diagram", { id: diagram.id })).scene.elements.length, 6);
+
+  const example = JSON.parse(await readFile(new URL("../Examples/swilchain-studio.c4.json", import.meta.url), "utf8"));
+  const model = await tool("create_c4_model", example);
+  assert.deepEqual(model.views.map(view => view.level), ["context", "container", "component", "code"]);
+  assert.deepEqual(model.warnings ?? [], []);
+  const detail = model.views.at(-1);
+  const codeRender = await call("tools/call", { name: "render_diagram", arguments: { id: model.id, frameId: detail.frameId, maxSize: 600 } });
+  assert.equal(codeRender.content[0].mimeType, "image/png");
 
   const profile = path.join(scratch, "Chrome");
   start(chromePath, [
@@ -164,6 +173,17 @@ try {
   await retry("the updated MCP record", async () => {
     const current = await tool("get_diagram", { id: diagram.id });
     return current.title === "Updated in Chrome" && current.scene.elements.length === 6;
+  });
+  await devtoolsCall("Page.navigate", { url: detail.editorURL });
+  await retry("the editable C4 code view", () => evaluate(
+    "document.querySelector('.excalidraw canvas') && document.querySelector('#scene-title')?.value === 'azarga Studio · workflow execution' && !document.querySelector('button[type=submit]').disabled"
+      + ` && document.documentElement.dataset.focusedElement === ${JSON.stringify(detail.frameId)}`
+  ));
+  await evaluate("document.querySelector('button[type=submit]').click()");
+  await retry("C4 frames and links saved by the browser", async () => {
+    const saved = await tool("get_diagram", { id: model.id });
+    return saved.revision !== model.revision && saved.scene.elements.filter(e => e.type === "frame").length === 4
+      && saved.scene.elements.some(e => e.customData?.c4Target === detail.frameId && e.link === detail.editorURL);
   });
   assert.deepEqual(exceptions, []);
   console.log("Packaged app, loopback editor, MCP handshake, and browser-to-MCP save passed.");

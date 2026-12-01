@@ -132,7 +132,7 @@ struct RenderToolTests {
         let workspace = temporaryWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.root) }
         let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
-        #expect(DiagramTools.definitions(fileAccess: false).contains { $0.name == "render_diagram" })
+        #expect(DiagramTools.definitions.contains { $0.name == "render_diagram" })
 
         let broken = try JSONSerialization.jsonObject(with: try scene([
             box("a", x: 0, y: 0), box("b", x: 300, y: 0), arrow("moved", from: (104, 50), to: (296, 400), start: "a", end: "b")

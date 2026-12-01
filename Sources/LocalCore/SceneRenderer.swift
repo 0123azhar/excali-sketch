@@ -33,7 +33,7 @@ public enum SceneRenderer {
     public static let defaultDimension = 2000
     static let padding: CGFloat = 20
 
-    public static func render(_ scene: Data, region: CGRect? = nil,
+    public static func render(_ scene: Data, region: CGRect? = nil, frameID: String? = nil,
                               maxDimension: Int = defaultDimension) throws -> SceneRendering {
         guard (64...maximumDimension).contains(maxDimension) else {
             throw DiagramError.invalid("Use a maximum image size from 64 through \(maximumDimension) pixels.")
@@ -44,6 +44,13 @@ public enum SceneRenderer {
         }
         let elements = all.filter { ($0["isDeleted"] as? Bool) != true }
         let byID = Dictionary(elements.compactMap { e in (e["id"] as? String).map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
+        var region = region
+        if let frameID {
+            guard region == nil else { throw DiagramError.invalid("Choose either frameId or region.") }
+            guard let frame = byID[frameID], frame["type"] as? String == "frame",
+                  let bounds = bounds(of: frame), !bounds.isEmpty else { throw DiagramError.invalid("Unknown or empty frame: \(frameID).") }
+            region = bounds.insetBy(dx: -padding, dy: -padding * 2)
+        }
         let sceneBounds = elements.compactMap(bounds(of:)).reduce(CGRect.null) { $0.union($1) }
         let visible = sceneBounds.isNull ? CGRect(x: 0, y: 0, width: 200, height: 100) : sceneBounds
         if let region, !(region.width >= 1 && region.height >= 1) {

@@ -91,6 +91,11 @@ public struct DiagramLibrary: Sendable {
 
     @discardableResult
     public func save(title: String, scene: Data, id: UUID? = nil, revision: String? = nil) throws -> DiagramSummary {
+        try save(title: title, id: id, revision: revision) { _ in scene }
+    }
+
+    /// Build a scene with its final library ID so native element links also open the correct diagram in a new tab.
+    public func save(title: String, id: UUID? = nil, revision: String? = nil, sceneForID: (UUID) throws -> Data) throws -> DiagramSummary {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...100).contains(title.count), title.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw DiagramError.invalid("Enter a title with 1 to 100 characters.")
@@ -99,10 +104,10 @@ public struct DiagramLibrary: Sendable {
             throw DiagramError.invalid("An existing diagram requires both its ID and revision.")
         }
 
-        let validated = try Self.validate(scene)
+        let targetID = id ?? UUID()
+        let validated = try Self.validate(sceneForID(targetID))
         return try workspace.withLock("diagrams.lock") {
             var incoming = validated
-            let targetID = id ?? UUID()
             let file = url(targetID)
             if let revision {
                 let current: DiagramRecord
@@ -133,6 +138,11 @@ public struct DiagramLibrary: Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             throw DiagramError.invalid("No file exists at \(file.path).")
         }
+        return try importScene(bytes, file: file, title: title, id: id, revision: revision)
+    }
+
+    /// Imports bytes read while the caller held access to a user-selected folder.
+    public func importScene(_ bytes: Data, file: URL, title: String?, id: UUID?, revision: String?) throws -> DiagramSummary {
         if let title { return try save(title: title, scene: bytes, id: id, revision: revision) }
         let scene = try Self.validate(bytes)
         let derived = (scene["localTitle"] as? String) ?? file.deletingPathExtension().lastPathComponent

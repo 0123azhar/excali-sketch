@@ -46,15 +46,23 @@ public struct DiagramBuilder: Decodable {
     }
 
     public func scene() throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "type": "excalidraw", "version": 2, "source": "https://excalidraw.com",
+            "elements": try elements(), "appState": ["viewBackgroundColor": "#ffffff"], "files": [:]
+        ])
+    }
+
+    func elements(labelLimit: Int = Self.maximumLabelLength, layout: (([CGSize]) -> [CGPoint])? = nil,
+                  nodeID: (String) -> String = { _ in UUID().uuidString }) throws -> [[String: Any]] {
         guard (1...80).contains(nodes.count), (edges?.count ?? 0) <= 150 else {
             throw DiagramError.invalid("Use 1 to 80 nodes and up to 150 arrows; this request has \(nodes.count) nodes and \(edges?.count ?? 0) arrows.")
         }
         let labels = try nodes.map { node -> [String] in
-            try validate(node)
+            try validate(node, labelLimit: labelLimit)
             return Self.wrap(node.label)
         }
         let sizes = zip(nodes, labels).map { Self.size(of: $1, shape: $0.shape ?? "rectangle") }
-        let grid = Self.gridOrigins(sizes)
+        let grid = layout?(sizes) ?? Self.gridOrigins(sizes)
 
         var placements: [String: Placement] = [:]
         var order: [String] = []
@@ -71,17 +79,17 @@ public struct DiagramBuilder: Decodable {
                 }
             }
             let shape = node.shape ?? "rectangle"
-            let elementID = UUID().uuidString
+            let elementID = nodeID(node.id)
             placements[node.id] = Placement(frame: box, shape: shape, id: elementID, elementIndex: boxes.count)
             order.append(node.id)
-            var element = base(shape, box, id: elementID)
+            var element = Self.base(shape, box, id: elementID)
             element["backgroundColor"] = node.color ?? "#e5dbff"
             if shape == "rectangle" { element["roundness"] = ["type": 3] }
             let wrapped = labels[index].joined(separator: "\n")
             let textSize = Self.measure(labels[index], fontSize: Self.nodeFontSize)
             let labelFrame = CGRect(x: box.midX - textSize.width / 2, y: box.midY - textSize.height / 2,
                                     width: textSize.width, height: textSize.height)
-            var label = text(wrapped, labelFrame, size: Self.nodeFontSize)
+            var label = Self.text(wrapped, labelFrame, size: Self.nodeFontSize)
             label["containerId"] = elementID
             element["boundElements"] = [["id": label["id"]!, "type": "text"]]
             boxes.append(element)
@@ -113,7 +121,7 @@ public struct DiagramBuilder: Decodable {
                 throw DiagramError.invalid("Nodes \"\(edge.from)\" \(Self.describe(from.frame)) and \"\(edge.to)\" \(Self.describe(to.frame)) are too close for an arrow. Leave at least \(Int(gap * 2) + 4) px between them.")
             }
             let arrowID = UUID().uuidString
-            var arrow = base("arrow", CGRect(x: start.x, y: start.y,
+            var arrow = Self.base("arrow", CGRect(x: start.x, y: start.y,
                                              width: abs(end.x - start.x), height: abs(end.y - start.y)), id: arrowID)
             arrow["strokeColor"] = color
             arrow["strokeStyle"] = style
@@ -137,7 +145,7 @@ public struct DiagramBuilder: Decodable {
                 let size = Self.measure([caption], fontSize: Self.edgeFontSize)
                 let frame = CGRect(x: (start.x + end.x - size.width) / 2, y: (start.y + end.y - size.height) / 2,
                                    width: size.width, height: size.height)
-                var label = text(caption, frame, size: Self.edgeFontSize)
+                var label = Self.text(caption, frame, size: Self.edgeFontSize)
                 label["containerId"] = arrowID
                 arrow["boundElements"] = [["id": label["id"]!, "type": "text"]]
                 arrows.append(arrow)
@@ -147,13 +155,10 @@ public struct DiagramBuilder: Decodable {
             }
         }
 
-        return try JSONSerialization.data(withJSONObject: [
-            "type": "excalidraw", "version": 2, "source": "https://excalidraw.com",
-            "elements": arrows + boxes, "appState": ["viewBackgroundColor": "#ffffff"], "files": [:]
-        ])
+        return arrows + boxes
     }
 
-    private func validate(_ node: Node) throws {
+    private func validate(_ node: Node, labelLimit: Int) throws {
         guard (1...64).contains(node.id.count) else {
             throw DiagramError.invalid("Node ID \"\(node.id.prefix(70))\" must have 1 to 64 characters.")
         }
@@ -163,8 +168,8 @@ public struct DiagramBuilder: Decodable {
         guard !node.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DiagramError.invalid("Node \"\(node.id)\" needs a label.")
         }
-        guard node.label.count <= Self.maximumLabelLength else {
-            throw DiagramError.invalid("Node \"\(node.id)\" label has \(node.label.count) characters; the limit is \(Self.maximumLabelLength).")
+        guard node.label.count <= labelLimit else {
+            throw DiagramError.invalid("Node \"\(node.id)\" label has \(node.label.count) characters; the limit is \(labelLimit).")
         }
         if let shape = node.shape, !["rectangle", "ellipse", "diamond"].contains(shape) {
             throw DiagramError.invalid("Node \"\(node.id)\" shape \"\(shape)\" must be rectangle, ellipse, or diamond.")
@@ -256,7 +261,7 @@ public struct DiagramBuilder: Decodable {
         return CGPoint(x: box.midX + dx * multiplier, y: box.midY + dy * multiplier)
     }
 
-    private func base(_ type: String, _ box: CGRect, id: String = UUID().uuidString) -> [String: Any] {
+    static func base(_ type: String, _ box: CGRect, id: String = UUID().uuidString) -> [String: Any] {
         [
             "id": id, "type": type, "x": box.minX, "y": box.minY,
             "width": box.width, "height": box.height, "angle": 0,
@@ -269,8 +274,8 @@ public struct DiagramBuilder: Decodable {
         ]
     }
 
-    private func text(_ label: String, _ frame: CGRect, size: CGFloat) -> [String: Any] {
-        var element = base("text", frame)
+    static func text(_ label: String, _ frame: CGRect, size: CGFloat) -> [String: Any] {
+        var element = Self.base("text", frame)
         element["fontSize"] = size
         element["fontFamily"] = 5
         element["text"] = label

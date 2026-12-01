@@ -71,7 +71,8 @@ struct ServerTests {
         #expect(toolsStatus == 200)
         #expect(String(decoding: tools, as: UTF8.self).contains("create_diagram"))
         #expect(String(decoding: tools, as: UTF8.self).contains("delete_diagram"))
-        #expect(!String(decoding: tools, as: UTF8.self).contains("import_file"))
+        #expect(String(decoding: tools, as: UTF8.self).contains("import_file"))
+        #expect(String(decoding: tools, as: UTF8.self).contains("export_diagram"))
 
         let (result, resultStatus) = try await rpc("tools/call", params: [
             "name": "create_diagram",
@@ -90,6 +91,21 @@ struct ServerTests {
         #expect(renderStatus == 200)
         let text = String(decoding: rendered, as: UTF8.self)
         #expect(text.contains("\"image\"") && text.contains("image/png") && !text.contains("\"isError\":true"))
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let example = try Data(contentsOf: root.appending(path: "Examples/swilchain-studio.c4.json"))
+        let model = try JSONSerialization.jsonObject(with: example)
+        let (created, httpStatus) = try await rpc("tools/call", params: ["name": "create_c4_model", "arguments": model])
+        #expect(httpStatus == 200)
+        let responseText = String(decoding: created, as: UTF8.self)
+        #expect(!responseText.contains("\"isError\":true") && responseText.contains("c4:code:pipeline"))
+        let modelID = try #require(DiagramLibrary(workspace).list().items.first { $0.title.contains("workflow execution") }?.id.uuidString)
+        for frame in ["c4:context:studio", "c4:container:studio", "c4:component:runner", "c4:code:pipeline"] {
+            let (png, status) = try await rpc("tools/call", params: ["name": "render_diagram",
+                "arguments": ["id": modelID, "frameId": frame, "maxSize": 200]])
+            #expect(status == 200 && String(decoding: png, as: UTF8.self).contains("image/png"))
+        }
+
     }
 
     private func exerciseServer(port: Int, workspace: Workspace) async throws {

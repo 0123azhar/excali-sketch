@@ -1,0 +1,25 @@
+{
+  "title": "azarga Studio · workflow execution",
+  "system": "studio",
+  "elements": [
+    {"id":"owner","kind":"person","name":"Studio owner","description":"Queues work and reviews the evidence."},
+    {"id":"studio","kind":"system","name":"azarga Studio","description":"Coordinates product work on the owner's Mac."},
+    {"id":"provider","kind":"system","name":"Agent provider CLI","description":"Runs a requested agent turn."},
+    {"id":"runner","kind":"container","parent":"studio","name":"Studio runner","technology":"Swift CLI","description":"Schedules work and runs the product workflow."},
+    {"id":"db","kind":"container","parent":"studio","name":"studio.db","technology":"SQLite","description":"Stores work items, checkpoints and evidence."},
+    {"id":"pipeline","kind":"component","parent":"runner","name":"Product workflow","technology":"StudioCore","description":"Chooses the steps and routes for a work item."},
+    {"id":"graph","kind":"component","parent":"runner","name":"StateGraph","technology":"SwilChainAgents","description":"Executes steps and checkpoints their progress."},
+    {"id":"run","kind":"code","parent":"pipeline","name":"Workflow.run(_:)","technology":"Swift method","description":"Loads the checkpoint and starts or resumes the graph."},
+    {"id":"factory","kind":"code","parent":"pipeline","name":"Workflow.pipeline()","technology":"Swift method","description":"Builds a StateGraph with Studio's nodes, routes, tracer and checkpointer."}
+  ],
+  "relationships": [
+    {"from":"owner","to":"studio","label":"Queues work"},
+    {"from":"studio","to":"provider","label":"Requests agent turns"},
+    {"from":"runner","to":"db","label":"Persists progress","technology":"SQL"},
+    {"from":"runner","to":"provider","label":"Launches a turn","technology":"subprocess"},
+    {"from":"pipeline","to":"graph","label":"Runs the step graph"},
+    {"from":"graph","to":"db","label":"Saves checkpoints via the injected checkpointer"},
+    {"from":"run","to":"factory","label":"Builds the graph"},
+    {"from":"factory","to":"graph","label":"Constructs StateGraph"}
+  ]
+}

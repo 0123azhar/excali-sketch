@@ -16,7 +16,7 @@ Set these environment values for the build.
 | `STORE_PROFILE` | Path to the Mac App Store provisioning profile |
 | `STORE_APP_IDENTITY` | App signing identity name or fingerprint |
 | `STORE_INSTALLER_IDENTITY` | Mac Installer Distribution identity name or fingerprint |
-| `STORE_VERSION` and `STORE_BUILD` | Marketing version and incrementing build number |
+| `STORE_VERSION` and `STORE_BUILD` | Optional overrides for the marketing version and build number in `packaging/Info.plist` |
 
 Run `APP_STORE=1 ./scripts/package-app.sh` to build the universal, signed installer at `dist/app-store/Store.pkg`. Upload the installer with Transporter while signed into the correct team. The build includes the privacy policy and support contact in the Help menu. In App Store Connect, supply public privacy and support URLs before submitting the listing. Wait for processing, complete App Privacy and the remaining listing fields, attach store screenshots and the processed build, then submit for review.
 

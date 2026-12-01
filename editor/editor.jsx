@@ -5,6 +5,8 @@ import "@excalidraw/excalidraw/index.css";
 import "./editor.css";
 
 const requestedID = new URLSearchParams(location.search).get("diagram");
+// An element link (for example a C4 view's frame) opens zoomed to that element instead of the whole scene.
+const requestedElement = new URLSearchParams(location.search).get("element");
 
 // Keeps the save bar usable and explains recovery if the upstream editor throws.
 class EditorBoundary extends React.Component {
@@ -34,6 +36,7 @@ function App() {
   const [ready, setReady] = useState(false);
   const [theme, setTheme] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   const editor = useRef(null);
+  const initialFocusApplied = useRef(false);
 
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -53,6 +56,50 @@ function App() {
       .catch((error) => setMessage(error.message))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (!ready || !record || !requestedElement || initialFocusApplied.current) return;
+    const instance = editor.current;
+    const focus = () => {
+      const elements = instance.getSceneElements();
+      if (!elements.length) return false;
+      const target = elements.find((e) => e.id === requestedElement);
+      initialFocusApplied.current = true;
+      instance.scrollToContent(target ?? elements, { fitToContent: true, animate: false });
+      document.documentElement.dataset.focusedElement = target ? target.id : "";
+      return true;
+    };
+    if (focus()) return;
+    // The scene may still be initializing; focus once its elements arrive.
+    let done = false;
+    const stop = instance.onChange(() => {
+      if (!done && !initialFocusApplied.current && focus()) { done = true; queueMicrotask(stop); }
+    });
+    return () => stop();
+  }, [ready, record]);
+
+  function openModelView(element, event) {
+    const target = element.customData?.c4Target;
+    if (!target || !editor.current || !element.link) return;
+    if (!URL.canParse(element.link, location.href)) return;
+    const linked = new URL(element.link, location.href);
+    if (linked.searchParams.get("element") !== target) return;
+    const frame = editor.current.getSceneElements().find((e) => e.id === target && e.type === "frame");
+    if (!frame) return;
+    const native = event.detail?.nativeEvent;
+    if (native?.metaKey || native?.ctrlKey || native?.shiftKey) {
+      event.preventDefault();
+      const local = new URL(location.href);
+      local.searchParams.set("element", target);
+      window.open(local.href, "_blank", "noopener");
+      return;
+    }
+    event.preventDefault();
+    editor.current.scrollToContent(frame, { fitToContent: true, animate: false });
+    const url = new URL(location.href);
+    url.searchParams.set("element", target);
+    history.replaceState(null, "", url);
+  }
 
   async function save(event, asCopy = false) {
     event.preventDefault();
@@ -105,7 +152,8 @@ function App() {
       <section className="canvas" aria-label="Diagram editor">
         {loaded && <EditorBoundary><Excalidraw
           theme={theme}
-          initialData={record ? { ...record.scene, scrollToContent: true } : undefined}
+          onLinkOpen={openModelView}
+          initialData={record ? { ...record.scene, scrollToContent: !requestedElement } : undefined}
           excalidrawAPI={(instance) => { editor.current = instance; setReady(true); }}
           UIOptions={{ canvasActions: { export: { saveFileToDisk: true } } }}
         /></EditorBoundary>}

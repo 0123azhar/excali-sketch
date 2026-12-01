@@ -3,16 +3,14 @@ import Foundation
 import LocalCore
 import MCP
 
-/// Builds the MCP server. `fileAccess` adds the tools that read and write local file paths; only the user's own stdio
-/// helper enables it, never the sandboxed HTTP route.
-public func makeDiagramMCPServer(workspace: Workspace, port: Int? = nil, editorVersion: String? = nil,
-                                 fileAccess: Bool = false) async -> Server {
+/// Builds the MCP server. Every build serves the same tools; file paths work only inside folders the user shared in the app.
+public func makeDiagramMCPServer(workspace: Workspace, port: Int? = nil, editorVersion: String? = nil) async -> Server {
     let service = Server(name: "excalidraw-local", version: Workspace.version,
-        instructions: "Create editable diagrams in the local Excalidraw library. Use create_diagram for shapes and arrows or save_scene for complete Excalidraw JSON. To replace or delete a scene, get its current revision first. After saving, call render_diagram to see the result and fix any reported warnings. Open the returned editorURL when the macOS server is running."
-            + (fileAccess ? " For a large scene, write a .excalidraw file and use import_file instead of sending the JSON inline. export_diagram writes a saved diagram to a file." : ""),
+        instructions: "Create editable diagrams in the local Excalidraw library. Use create_c4_model for linked system context, container, component and code frames. Render one view using its frameId. Use create_diagram for shapes and arrows or save_scene for complete Excalidraw JSON. To replace or delete a scene, get its current revision first. After saving, call render_diagram to see the result and fix any reported warnings. Open the returned editorURL when the macOS server is running."
+            + " For a large scene, write a .excalidraw file and use import_file instead of sending the JSON inline. export_diagram writes a saved diagram to a file. Both accept paths only inside folders the user shared in the app.",
         capabilities: .init(tools: .init()))
-    let tools = DiagramTools(workspace: workspace, port: port, editorVersion: editorVersion, fileAccess: fileAccess)
-    await service.withMethodHandler(ListTools.self) { _ in .init(tools: DiagramTools.definitions(fileAccess: fileAccess)) }
+    let tools = DiagramTools(workspace: workspace, port: port, editorVersion: editorVersion)
+    await service.withMethodHandler(ListTools.self) { _ in .init(tools: DiagramTools.definitions) }
     await service.withMethodHandler(CallTool.self) { request in await tools.call(request) }
     return service
 }
@@ -21,9 +19,8 @@ struct DiagramTools: Sendable {
     let workspace: Workspace
     let port: Int?
     let editorVersion: String?
-    var fileAccess = false
 
-    static func definitions(fileAccess: Bool) -> [Tool] { fileAccess ? libraryTools + fileTools : libraryTools }
+    static var definitions: [Tool] { libraryTools + fileTools }
 
     static let libraryTools: [Tool] = [
         tool("get_server_status", "Check whether the local editor is running and get its URL.",
@@ -60,6 +57,19 @@ struct DiagramTools: Sendable {
                     ], required: ["from", "to"])
                 ]
              ], required: ["title", "nodes"]), readOnly: false),
+        tool("create_c4_model", "Create an editable C4 model of one software system. Supply a people/systems catalog and nest container → component → code using parent IDs. Each populated scope gets a linked frame. Author labeled relationships at each intended level. Returns view names, frame IDs and zoomed editor URLs. Include id and revision to rebuild an existing model.", schema: object([
+            "title": title, "id": id, "revision": revision, "system": c4ID,
+            "elements": ["type": "array", "minItems": 1, "maxItems": 250, "items": object([
+                "id": c4ID, "kind": ["enum": ["person", "system", "container", "component", "code"]],
+                "parent": c4ID, "name": ["type": "string", "minLength": 1, "maxLength": 80],
+                "description": ["type": "string", "minLength": 1, "maxLength": 240],
+                "technology": ["type": "string", "minLength": 1, "maxLength": 64]
+            ], required: ["id", "kind", "name", "description"])],
+            "relationships": ["type": "array", "maxItems": 500, "items": object([
+                "from": c4ID, "to": c4ID, "label": ["type": "string", "minLength": 1, "maxLength": 100],
+                "technology": ["type": "string", "minLength": 1, "maxLength": 64]
+            ], required: ["from", "to", "label"])]
+        ], required: ["title", "system", "elements"]), readOnly: false, replaces: true),
         tool("save_scene", "Save a complete version 2 Excalidraw scene. Omit ID and revision to create a diagram. Include both to replace an existing diagram.",
              schema: object([
                 "title": title, "id": id, "revision": revision,
@@ -76,6 +86,7 @@ struct DiagramTools: Sendable {
         tool("render_diagram", "Render a saved diagram as a PNG so you can check its layout. Shows shapes, arrows, and text at their saved positions without Excalidraw's hand-drawn style; embedded images appear as crossed boxes. Use region, in scene coordinates, to zoom into part of a large diagram. Also lists structural warnings such as detached arrows.",
              schema: object([
                 "id": id,
+                "frameId": ["type": "string", "description": "Zoom to a saved Excalidraw frame. Omit region when set."],
                 "region": object([
                     "x": ["type": "number"], "y": ["type": "number"],
                     "width": ["type": "number", "exclusiveMinimum": 0], "height": ["type": "number", "exclusiveMinimum": 0]
@@ -89,16 +100,17 @@ struct DiagramTools: Sendable {
     ]
 
     static let fileTools: [Tool] = [
-        tool("import_file", "Save a local .excalidraw file to the library without sending its JSON. Include id and revision to replace an existing diagram.",
+        tool("import_file", "Save a local .excalidraw file to the library without sending its JSON. The file must be inside a folder the user shared in the app. Include id and revision to replace an existing diagram.",
              schema: object([
                 "path": path, "title": title, "id": id, "revision": revision
              ], required: ["path"]), readOnly: false, replaces: true),
-        tool("export_diagram", "Write a saved diagram to a local .excalidraw file, for example inside a repository.",
+        tool("export_diagram", "Write a saved diagram to a local .excalidraw file, for example inside a repository. The path must be inside a folder the user shared in the app.",
              schema: object([
                 "id": id, "path": path, "overwrite": ["type": "boolean", "default": false]
              ], required: ["id", "path"]), readOnly: false, replaces: true)
     ]
 
+    private static var c4ID: Value { ["type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"] }
     private static var id: Value { ["type": "string", "format": "uuid"] }
     private static var title: Value { ["type": "string", "minLength": 1, "maxLength": 100] }
     private static var revision: Value { ["type": "string", "pattern": "^[a-f0-9]{64}$"] }
@@ -145,7 +157,10 @@ struct DiagramTools: Sendable {
             case "render_diagram":
                 let record = try library.load(try identifier(arguments["id"]))
                 let rendering = try SceneRenderer.render(record.scene, region: try region(arguments["region"]),
-                    maxDimension: integer("maxSize", from: arguments, default: SceneRenderer.defaultDimension))
+                    frameID: try arguments["frameId"].map {
+                        guard let id = $0.stringValue, !id.isEmpty else { throw LocalError("Provide frameId as text.") }
+                        return id
+                    }, maxDimension: integer("maxSize", from: arguments, default: SceneRenderer.defaultDimension))
                 var details = rendering.json()
                 details["id"] = record.summary.id.uuidString.lowercased()
                 details["revision"] = record.summary.revision
@@ -159,6 +174,22 @@ struct DiagramTools: Sendable {
                 let builder = try JSONDecoder().decode(DiagramBuilder.self, from: JSONEncoder().encode(arguments))
                 let saved = try library.save(title: builder.title, scene: builder.scene())
                 result = saved.json(settings: settings)
+            case "create_c4_model":
+                let model = try JSONDecoder().decode(C4Model.self, from: JSONEncoder().encode(arguments))
+                var views: [[String: String]] = []
+                let saved = try library.save(title: model.title, id: arguments["id"].map { try identifier($0) },
+                                             revision: revision(arguments["revision"])) { id in
+                    let url = settings.diagramURL(id)
+                    let built = try model.build(editorURL: url)
+                    views = built.views.map { view in
+                        ["level": view.level, "scope": view.scope, "name": view.name, "frameId": view.frameID,
+                         "editorURL": url.appending(queryItems: [.init(name: "element", value: view.frameID)]).absoluteString]
+                    }
+                    return built.scene
+                }
+                result = saved.json(settings: settings)
+                result["views"] = views
+                result["editorURL"] = views.first?["editorURL"]
             case "save_scene":
                 guard let title = arguments["title"]?.stringValue, let scene = arguments["scene"]?.objectValue else {
                     throw LocalError("Provide a title and a version 2 Excalidraw scene.")
@@ -174,24 +205,26 @@ struct DiagramTools: Sendable {
                 }
                 try library.delete(id, revision: current)
                 result = ["deleted": id.uuidString.lowercased()]
-            case "import_file" where fileAccess:
+            case "import_file":
                 let file = try fileURL(arguments["path"])
                 let title = try arguments["title"].map { value in
                     guard let text = value.stringValue else { throw LocalError("Provide the title as text.") }
                     return text
                 }
-                let saved = try library.importFile(file, title: title, id: arguments["id"].map { try identifier($0) },
-                                                   revision: revision(arguments["revision"]))
+                let id = try arguments["id"].map { try identifier($0) }, current = try revision(arguments["revision"])
+                let bytes = try FolderAccess(workspace: workspace).readScene(file)
+                let saved = try library.importScene(bytes, file: file, title: title, id: id, revision: current)
                 result = saved.json(settings: settings)
-            case "export_diagram" where fileAccess:
+            case "export_diagram":
                 let id = try identifier(arguments["id"])
-                let file = try fileURL(arguments["path"])
-                try library.export(id, to: file, overwrite: boolean("overwrite", from: arguments))
+                let file = try fileURL(arguments["path"]), overwrite = try boolean("overwrite", from: arguments)
+                let bytes = try DiagramLibrary.fileBytes(library.load(id).scene)
+                try FolderAccess(workspace: workspace).writeScene(bytes, to: file, overwrite: overwrite)
                 result = ["id": id.uuidString.lowercased(), "path": file.path]
             default:
                 throw LocalError("Unknown Excalidraw tool.")
             }
-            if ["create_diagram", "save_scene", "import_file"].contains(request.name),
+            if ["create_diagram", "create_c4_model", "save_scene", "import_file"].contains(request.name),
                let id = (result["id"] as? String).flatMap(UUID.init(uuidString:)) {
                 let warnings = SceneLint.warnings(in: try library.load(id).scene)
                 if !warnings.isEmpty { result["warnings"] = warnings }

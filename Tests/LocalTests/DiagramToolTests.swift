@@ -111,24 +111,137 @@ struct DiagramToolCallTests {
         return (text, result.isError == true)
     }
 
-    @Test func fileToolsExistOnlyWithFileAccess() {
-        let names = { (access: Bool) in DiagramTools.definitions(fileAccess: access).map(\.name) }
-        #expect(names(false).contains("delete_diagram"))
-        #expect(!names(false).contains("import_file") && !names(false).contains("export_diagram"))
-        #expect(names(true).contains("import_file") && names(true).contains("export_diagram"))
+    private func exampleModel() throws -> [String: Value] {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: repo.appending(path: "Examples/swilchain-studio.c4.json"))
+        return try JSONDecoder().decode([String: Value].self, from: data)
+    }
+
+    @Test func createsNavigableC4FramesAndRendersEachScope() async throws {
+        let workspace = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.root) }
+        let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
+        var model = try exampleModel()
+        // Separate drill-downs at the same level must keep their own responsibility and links.
+        var catalog = try #require(model["elements"]?.arrayValue)
+        catalog.append(["id": "save", "kind": "code", "parent": "graph", "name": "save", "description": "Save a checkpoint"])
+        model["elements"] = .array(catalog)
+        let created = await call(tools, "create_c4_model", model)
+        #expect(!created.failed, "\(created.text)")
+        let summary = try JSONDecoder().decode([String: Value].self, from: Data(created.text.utf8))
+        let id = try #require(summary["id"]?.stringValue)
+        let viewList = try #require(summary["views"]?.arrayValue)
+        let views = viewList.compactMap(\.objectValue)
+        #expect(views.compactMap { $0["level"]?.stringValue } == ["context", "container", "component", "code", "code"])
+        #expect(summary["warnings"] == nil)
+        let record = try DiagramLibrary(workspace).load(#require(UUID(uuidString: id)))
+        let scene = try #require(JSONSerialization.jsonObject(with: record.scene) as? [String: Any])
+        let elements = try #require(scene["elements"] as? [[String: Any]])
+        let frames = Set(elements.filter { $0["type"] as? String == "frame" }.compactMap { $0["id"] as? String })
+        #expect(frames.count == 5)
+        #expect(elements.filter { $0["type"] as? String != "frame" }.allSatisfy { frames.contains($0["frameId"] as? String ?? "") })
+        for element in elements {
+            guard let target = (element["customData"] as? [String: String])?["c4Target"] else { continue }
+            let link = try #require(element["link"] as? String)
+            let params = try #require(URLComponents(string: link)?.queryItems)
+            #expect(frames.contains(target) && params.contains(.init(name: "element", value: target)) && params.contains(.init(name: "diagram", value: id)))
+        }
+        let codes = elements.filter { $0["frameId"] as? String == "c4:code:pipeline" }
+        #expect(codes.contains { ($0["customData"] as? [String: String])?["c4Element"] == "factory" })
+        #expect(!codes.contains { ($0["customData"] as? [String: String])?["c4Element"] == "save" })
+        for view in views {
+            let result = await tools.call(.init(name: "render_diagram", arguments: ["id": .string(id), "frameId": view["frameId"]!, "maxSize": 320]))
+            guard case .image = result.content.first else { Issue.record("Missing PNG for \(view)"); continue }
+        }
+        let unknown = await call(tools, "render_diagram", ["id": .string(id), "frameId": "missing"])
+        #expect(unknown.failed)
+        model["id"] = .string(id)
+        model["revision"] = summary["revision"]
+        model["title"] = "Rebuilt model"
+        #expect(await call(tools, "create_c4_model", model).failed == false)
+        #expect(await call(tools, "create_c4_model", model).failed)
+    }
+
+    @Test func invalidC4ModelDoesNotSaveAPartialDiagram() async throws {
+        let workspace = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.root) }
+        let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
+        let original = try exampleModel()
+        var malformed = original
+        var elements = try #require(original["elements"]?.arrayValue)
+        elements.append(["id": "broken", "name": "Broken", "description": "Wrong scope", "kind": "code", "parent": "studio"])
+        malformed["elements"] = .array(elements)
+        #expect(await call(tools, "create_c4_model", malformed).text.contains("component parent"))
+        malformed = original
+        malformed["relationships"] = [["from": "missing", "to": "studio", "label": "calls"]]
+        #expect(await call(tools, "create_c4_model", malformed).failed)
+        #expect(try DiagramLibrary(workspace).list().items.isEmpty)
+    }
+
+    @Test func capabilityCatalogMatchesTheServedTools() {
+        #expect(MCPCapability.all.map(\.tool) == DiagramTools.definitions.map(\.name))
+        #expect(Set(MCPCapability.all.map(\.id)).count == MCPCapability.all.count)
+    }
+
+    @Test func c4RelationshipsAndViewsReportPreciseErrors() async throws {
+        let workspace = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.root) }
+        let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
+        let original = try exampleModel()
+        let relationships = try #require(original["relationships"]?.arrayValue)
+        let first = try #require(relationships.first?.objectValue)
+        for duplicate: Value in [
+            .object(first.merging(["label": "Also calls"]) { $1 }),
+            .object(first.merging(["from": first["to"]!, "to": first["from"]!, "label": "Answers"]) { $1 })
+        ] {
+            var model = original
+            model["relationships"] = .array(relationships + [duplicate])
+            let result = await call(tools, "create_c4_model", model)
+            #expect(result.failed && result.text.contains("Combine them"), "\(result.text)")
+        }
+        let system = try #require(original["system"]?.stringValue)
+        var crowded = original
+        let people = (0..<81).map { i -> Value in
+            ["id": .string("person\(i)"), "kind": "person", "name": .string("Person \(i)"), "description": "Uses the system"]
+        }
+        crowded["elements"] = .array(try #require(original["elements"]?.arrayValue) + people)
+        crowded["relationships"] = .array(relationships + (0..<81).map {
+            ["from": .string("person\($0)"), "to": .string(system), "label": "Uses"]
+        })
+        let result = await call(tools, "create_c4_model", crowded)
+        #expect(result.failed && result.text.contains("c4:context:\(system)"), "\(result.text)")
+        #expect(try DiagramLibrary(workspace).list().items.isEmpty)
+    }
+
+    @Test func everyBuildServesTheFileTools() {
+        let names = DiagramTools.definitions.map(\.name)
+        #expect(names.contains("delete_diagram") && names.contains("import_file") && names.contains("export_diagram"))
     }
 
     @Test func importExportAndDeleteThroughTools() async throws {
         let workspace = temporaryWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.root) }
-        let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test", fileAccess: true)
+        let tools = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
         let created = await call(tools, "create_diagram", ["title": "Flow", "nodes": [["id": "a", "label": "A"]]])
         #expect(!created.failed, "\(created.text)")
         let summary = try #require(JSONSerialization.jsonObject(with: Data(created.text.utf8)) as? [String: Any])
         let id = try #require(summary["id"] as? String)
-        let path = workspace.root.appending(path: "flow.excalidraw").path
+        let shared = workspace.root.appending(path: "Shared", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        let path = shared.appending(path: "flow.excalidraw").path
 
+        let unshared = await call(tools, "export_diagram", ["id": .string(id), "path": .string(path)])
+        #expect(unshared.failed && unshared.text.contains("No folders are shared"))
+        try FolderAccess(workspace: workspace).add(shared)
         #expect(await call(tools, "export_diagram", ["id": .string(id), "path": .string(path)]).failed == false)
+        let exists = await call(tools, "export_diagram", ["id": .string(id), "path": .string(path)])
+        #expect(exists.failed && exists.text.contains("already exists"))
+        #expect(await call(tools, "export_diagram", ["id": .string(id), "path": .string(path), "overwrite": true]).failed == false)
+        let outside = workspace.root.appending(path: "outside.excalidraw").path
+        #expect(await call(tools, "export_diagram", ["id": .string(id), "path": .string(outside)]).text
+                .contains("outside the folders shared"))
+        let escape = shared.path + "/../outside.excalidraw"
+        #expect(await call(tools, "export_diagram", ["id": .string(id), "path": .string(escape)]).failed)
         let imported = await call(tools, "import_file", ["path": .string(path), "title": "Copy"])
         #expect(!imported.failed && imported.text.contains("\"title\":\"Copy\""))
         #expect(await call(tools, "import_file", ["path": "relative.excalidraw"]).text.contains("absolute file path"))
@@ -137,8 +250,8 @@ struct DiagramToolCallTests {
         #expect(await call(tools, "delete_diagram", ["id": .string(id), "revision": .string(revision)]).failed == false)
         #expect(try DiagramLibrary(workspace).list().items.count == 1)
 
-        let sandboxed = DiagramTools(workspace: workspace, port: 3077, editorVersion: "test")
-        #expect(await call(sandboxed, "import_file", ["path": .string(path)]).text == "Unknown Excalidraw tool.")
+        try FolderAccess(workspace: workspace).remove(try #require(FolderAccess(workspace: workspace).folders().first).path)
+        #expect(await call(tools, "import_file", ["path": .string(path)]).text.contains("No folders are shared"))
     }
 
     @Test func decodingErrorsAreReadable() async {

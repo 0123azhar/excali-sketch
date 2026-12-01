@@ -84,8 +84,8 @@ if [[ "$store" == 1 ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle" "$contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleName $name" "$contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $name" "$contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${STORE_VERSION:-1.0.0}" "$contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${STORE_BUILD:-1}" "$contents/Info.plist"
+  if [[ -n "${STORE_VERSION:-}" ]]; then /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $STORE_VERSION" "$contents/Info.plist"; fi
+  if [[ -n "${STORE_BUILD:-}" ]]; then /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $STORE_BUILD" "$contents/Info.plist"; fi
   cp packaging/PrivacyInfo.xcprivacy "$resources/PrivacyInfo.xcprivacy"
   cp packaging/store/Privacy.md "$resources/Privacy.md"
   if [[ "$preflight" != 1 ]]; then

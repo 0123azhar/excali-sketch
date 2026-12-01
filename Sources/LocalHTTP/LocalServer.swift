@@ -295,12 +295,20 @@ private struct Router: Sendable {
             switch url.path {
             case "/":
                 let active = try repository.active()
-                var destination = "/editor/\(active.id)/"
+                var destination = URLComponents()
+                destination.path = "/editor/\(active.id)/"
+                var query: [URLQueryItem] = []
                 if let id = url.queryItems?.first(where: { $0.name == "diagram" })?.value {
                     guard let uuid = UUID(uuidString: id) else { return .error(.badRequest, "Invalid diagram ID.") }
-                    destination += "?diagram=\(uuid.uuidString.lowercased())"
+                    query.append(.init(name: "diagram", value: uuid.uuidString.lowercased()))
+                    // Keep an element link (such as a C4 view's frame) so the editor opens zoomed to it.
+                    if let element = url.queryItems?.first(where: { $0.name == "element" })?.value,
+                       element.range(of: "^[A-Za-z0-9_:-]{1,200}$", options: .regularExpression) != nil {
+                        query.append(.init(name: "element", value: element))
+                    }
                 }
-                return .init(status: .found, headers: [("Location", destination)])
+                destination.queryItems = query.isEmpty ? nil : query
+                return .init(status: .found, headers: [("Location", destination.string ?? "/editor/\(active.id)/")])
             case "/healthz":
                 let active = try repository.active()
                 return .json(["service": "excalidraw-local", "status": "ok", "version": active.release.version])

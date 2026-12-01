@@ -21,7 +21,7 @@ struct MCPService {
             default:
                 throw LocalError("Usage: excalidraw-mcp [--data-dir <directory>]")
             }
-            let service = await makeDiagramMCPServer(workspace: workspace, fileAccess: true)
+            let service = await makeDiagramMCPServer(workspace: workspace)
             try await service.start(transport: StdioTransport())
             await service.waitUntilCompleted()
         } catch {

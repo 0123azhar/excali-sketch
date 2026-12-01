@@ -31,6 +31,7 @@ final class AppModel {
     var updateMessage: String?
     var errorMessage: String?
     var diagrams: [DiagramSummary] = []
+    var agentFolders: [AgentFolder] = []
     var nextDiagramOffset: Int?
 
     var isRunning: Bool { server != nil }
@@ -76,6 +77,7 @@ final class AppModel {
             settings = try workspace.settings()
             try settings.validate()
             portText = String(settings.port)
+            agentFolders = try FolderAccess(workspace: workspace).folders()
             try readRelease()
             if settings.startOnLaunch {
                 serverActivity = "Starting…"
@@ -226,6 +228,26 @@ final class AppModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func addAgentFolder() {
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = true
+        picker.allowsMultipleSelection = true
+        picker.prompt = "Share with Agents"
+        guard picker.runModal() == .OK else { return }
+        do {
+            for folder in picker.urls { agentFolders = try FolderAccess(workspace: workspace).add(folder) }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeAgentFolder(_ folder: AgentFolder) {
+        do { agentFolders = try FolderAccess(workspace: workspace).remove(folder.path) }
+        catch { errorMessage = error.localizedDescription }
     }
 
     func importDiagram() {
