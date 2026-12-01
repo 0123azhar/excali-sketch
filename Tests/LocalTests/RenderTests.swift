@@ -95,19 +95,32 @@ struct SceneLintTests {
         let warnings = SceneLint.warnings(in: try scene([
             box("a", x: 0, y: 0, bound: ["ghost"]),
             box("b", x: 300, y: 0, bound: ["moved"]),
-            box("b", x: 600, y: 0),
+            box("c", x: 600, y: 0, bound: ["twin"]),
+            box("c", x: 900, y: 0),
             arrow("ok", from: (104, 50), to: (296, 50), start: "a", end: "b"),
             arrow("moved", from: (104, 50), to: (296, 400), start: "a", end: "b"),
+            arrow("twin", from: (404, 50), to: (896, 50), start: "b", end: "c"),
             arrow("lost", from: (0, 0), to: (10, 10), start: "nowhere", end: nil),
             ["id": "label", "type": "text", "x": 0, "y": 0, "text": "x", "containerId": "missing"]
         ]))
         #expect(warnings == [
-            "ID \"b\" is used by more than one element.",
+            "ID \"c\" is used by more than one element.",
             "Rectangle \"a\" lists bound element \"ghost\", which does not exist.",
             "Arrow \"moved\" ends 300 units from its bound element \"b\"; move the arrow end to the element's edge.",
+            "Arrow \"twin\" is bound to \"c\", an ID more than one element uses; give each element its own ID.",
             "Arrow \"lost\" is bound to \"nowhere\", which does not exist.",
             "Text \"label\" belongs to container \"missing\", which does not exist."
         ])
+        let overflowing = SceneLint.warnings([
+            box("small", x: 0, y: 0, bound: ["small_t"]),
+            ["id": "small_t", "type": "text", "x": 5, "y": 5, "fontSize": 16, "containerId": "small",
+             "text": "A label far too long for a hundred-unit box\nsecond line\nthird line\nfourth line\nfifth line"],
+            box("roomy", x: 300, y: 0, bound: ["roomy_t"]),
+            ["id": "roomy_t", "type": "text", "x": 305, "y": 5, "fontSize": 16, "containerId": "roomy", "text": "Fits"]
+        ])
+        #expect(overflowing.count == 1)
+        #expect(overflowing.first?.hasPrefix("Text \"small_t\" needs at least ") == true)
+        #expect(overflowing.first?.hasSuffix("but its container \"small\" is 100×100; enlarge the container or shorten the label.") == true)
         let many = (0..<30).map { box("x\($0)", x: Double($0) * 200, y: 0, bound: ["none\($0)"]) }
         let capped = SceneLint.warnings(many)
         #expect(capped.count == SceneLint.defaultLimit + 1 && capped.last == "… and 10 more.")

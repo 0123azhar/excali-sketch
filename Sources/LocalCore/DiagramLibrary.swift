@@ -143,6 +143,7 @@ public struct DiagramLibrary: Sendable {
     }
 
     /// Writes a saved diagram to `file` as a native .excalidraw scene. An existing file is replaced only when `overwrite` is true.
+    /// The file is indented with sorted keys, so a diagram kept in a repository shows a readable line-by-line diff.
     public func export(_ id: UUID, to file: URL, overwrite: Bool = false) throws {
         let record = try load(id)
         let manager = FileManager.default
@@ -155,7 +156,15 @@ public struct DiagramLibrary: Sendable {
         guard manager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw DiagramError.invalid("The folder \(folder.path) does not exist.")
         }
-        try record.scene.write(to: file, options: .atomic)
+        try Self.fileBytes(record.scene).write(to: file, options: .atomic)
+    }
+
+    /// A stored scene as written to a .excalidraw file: indented, sorted keys, ending in a newline.
+    public static func fileBytes(_ scene: Data) throws -> Data {
+        let object = try JSONSerialization.jsonObject(with: scene)
+        var bytes = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        bytes.append(0x0A)
+        return bytes
     }
 
     /// Permanently removes a diagram. The revision must match the stored one, so a diagram edited since it was read is kept.
