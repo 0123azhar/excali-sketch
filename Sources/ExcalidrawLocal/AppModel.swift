@@ -35,6 +35,7 @@ final class AppModel {
 
     var isRunning: Bool { server != nil }
     var updateAvailable: Bool { upstream?.isNewer(than: version) == true }
+    var updateIsBreaking: Bool { upstream?.isBreaking(from: version) == true }
 
     init() {
         #if APP_STORE
@@ -153,9 +154,12 @@ final class AppModel {
             do {
                 let latest = try await UpstreamRelease.latest()
                 upstream = latest
-                updateMessage = latest.isNewer(than: version)
-                    ? "Excalidraw \(latest.version) is available."
-                    : "You're running the latest official editor."
+                updateMessage = !latest.isNewer(than: version)
+                    ? "You're running the latest official editor."
+                    : latest.isBreaking(from: version)
+                    ? "Excalidraw \(latest.version) is a major update and may change features this app relies on. "
+                        + "It is checked before it replaces your editor, and Roll Back stays available."
+                    : "Excalidraw \(latest.version) is available."
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -172,7 +176,8 @@ final class AppModel {
             do {
                 try await Task.detached(priority: .utility) { try updater.install(upstream) }.value
                 try readRelease()
-                updateMessage = "Updated to Excalidraw \(version). Reopen the editor to use this version."
+                updateMessage = "Updated to Excalidraw \(version). Reopen the editor to use this version. "
+                    + "If it doesn't work, choose Roll Back."
             } catch {
                 errorMessage = error.localizedDescription
             }

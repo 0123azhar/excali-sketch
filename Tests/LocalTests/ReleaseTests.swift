@@ -28,6 +28,18 @@ struct ReleaseTests {
         #expect(try library.load(diagram.id).summary.revision == diagram.revision)
     }
 
+    @Test func flagsSemverBreakingUpdates() throws {
+        func release(_ version: String) throws -> UpstreamRelease {
+            try JSONDecoder().decode(UpstreamRelease.self, from: Data(
+                #"{"name":"@excalidraw/excalidraw","version":"\#(version)","dist":{"integrity":"sha512-x","tarball":"t"}}"#.utf8))
+        }
+        #expect(try !release("0.18.2").isBreaking(from: "0.18.1"))
+        #expect(try release("0.19.0").isBreaking(from: "0.18.1"))
+        #expect(try release("1.0.0").isBreaking(from: "0.18.1"))
+        #expect(try !release("1.4.0").isBreaking(from: "1.2.3"))
+        #expect(try release("2.0.0").isBreaking(from: "1.2.3"))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["EXCALIDRAW_TEST_BUNDLE"] != nil))
     func bundlesAndInstallsAnOfficialRelease() async throws {
         let bundle = try #require(ProcessInfo.processInfo.environment["EXCALIDRAW_TEST_BUNDLE"])

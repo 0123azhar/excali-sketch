@@ -8,7 +8,7 @@ Local diagrams and MCP
 
 Draw and manage editable diagrams on your Mac. Excali Sketch serves an offline diagram editor in your browser and keeps your diagrams in a local library. Import and export native .excalidraw files to share your work.
 
-Connect Codex, Claude Code, VS Code, or another compatible MCP client to create, browse, and update diagrams. The app provides a configuration for each supported client. Keep Excali Sketch open while using the connection.
+Connect Codex, Claude Code, VS Code, or another compatible MCP client to create, browse, update, and delete diagrams. The app provides a configuration for each supported client. Keep Excali Sketch open while using the connection.
 
 Excali Sketch is an independent app by azarga built with the open-source Excalidraw editor.
 

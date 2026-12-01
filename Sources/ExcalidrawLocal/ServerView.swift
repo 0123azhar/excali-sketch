@@ -5,6 +5,7 @@ struct ServerView: View {
     @Bindable var model: AppModel
     let copy: (String) -> Void
     @State private var confirmRollback = false
+    @State private var confirmMajorUpdate = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
@@ -63,7 +64,10 @@ struct ServerView: View {
                 HStack(spacing: 10) {
                     Button("Check for Updates") { model.checkForUpdate() }
                     if model.updateAvailable, let next = model.upstream?.version {
-                        Button("Install \(next)") { model.installUpdate() }.buttonStyle(.borderedProminent)
+                        Button("Install \(next)") {
+                            if model.updateIsBreaking { confirmMajorUpdate = true } else { model.installUpdate() }
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                     if model.previousVersion != nil {
                         Button("Roll Back…") { confirmRollback = true }
@@ -113,6 +117,14 @@ struct ServerView: View {
             Button("Roll Back") { model.rollBack() }
         } message: {
             Text("New editor tabs will use the selected release. Saved diagrams stay in your local library.")
+        }
+        .confirmationDialog("Install Excalidraw \(model.upstream?.version ?? "update")?",
+                            isPresented: $confirmMajorUpdate, titleVisibility: .visible) {
+            Button("Install") { model.installUpdate() }
+        } message: {
+            Text("This is a major Excalidraw release and may change features this app relies on. "
+                + "It is checked before it replaces your current editor. If the editor misbehaves "
+                + "afterwards, choose Roll Back. Saved diagrams are not affected.")
         }
         #endif
     }

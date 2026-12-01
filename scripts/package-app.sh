@@ -56,7 +56,7 @@ resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$build/template"
 if [[ "$store" != 1 ]]; then mkdir -p "$contents/Helpers" "$resources/Updater"; fi
 
-templates=(package.json package-lock.json build.mjs bootstrap.js editor.jsx editor.css index.html)
+templates=(package.json package-lock.json build.mjs check.mjs bootstrap.js editor.jsx editor.css index.html)
 for file in "${templates[@]}"; do
   cp "editor/$file" "$build/template/"
 done
@@ -109,7 +109,10 @@ else
   cp "$node_root/LICENSE" "$resources/Updater/Node-LICENSE.txt"
 fi
 
-export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$root/.build/clang-cache}"
+# Clang records the absolute cache path in every precompiled module, so a renamed or moved checkout cannot reuse
+# another path's modules ("was compiled with module cache path ..."). Key the cache by this checkout's path.
+root_key="$(printf '%s' "$root" | shasum | cut -c1-12)"
+export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$root/.build/clang-cache/$root_key}"
 export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 swift packaging/Icon.swift "$build/AppIcon.iconset"
 iconutil -c icns "$build/AppIcon.iconset" -o "$resources/AppIcon.icns"
@@ -178,9 +181,18 @@ if [[ "$store" == 1 ]]; then identity="${STORE_APP_IDENTITY:--}"; fi
 sign_options=(--force --sign "$identity")
 if [[ "$identity" != "-" && "$store" != 1 ]]; then sign_options+=(--options runtime --timestamp); fi
 for library in "$frameworks"/*.dylib; do
-  if [[ -f "$library" ]]; then codesign "${sign_options[@]}" "$library"; fi
+  [[ -f "$library" ]] || continue
+  # The app uses arm64 and x86_64. Some Xcode compatibility libraries also
+  # carry an arm64e slice built against an SDK that App Store validation rejects.
+  if [[ "$store" == 1 ]] && lipo -archs "$library" | grep -qw arm64e; then
+    lipo -remove arm64e "$library" -output "$library.filtered"
+    mv "$library.filtered" "$library"
+  fi
+  codesign "${sign_options[@]}" "$library"
 done
 if [[ "$store" == 1 ]]; then
+  # App Store processing rejects quarantine attributes in the packaged app.
+  find "$app" -xattrname com.apple.quarantine -exec xattr -s -d com.apple.quarantine {} +
   entitlements="$build/store.entitlements"
   if [[ "$preflight" == 1 ]]; then entitlements="packaging/AppStore.entitlements"; fi
   codesign "${sign_options[@]}" --entitlements "$entitlements" "$app"

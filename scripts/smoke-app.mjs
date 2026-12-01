@@ -97,7 +97,7 @@ try {
   assert.equal(initialized.protocolVersion, "2025-11-25");
   sendMCP({ method: "notifications/initialized" });
   const tools = await call("tools/list");
-  assert.equal(tools.tools.length, 5);
+  assert.equal(tools.tools.length, 9);
   const tool = async (name, args = {}) => {
     const result = await call("tools/call", { name, arguments: args });
     assert.equal(result.isError, false, result.content[0]?.text);
@@ -111,6 +111,11 @@ try {
   });
   assert.equal(diagram.elementCount, 6);
   assert.equal((await tool("list_diagrams")).diagrams[0].id, diagram.id);
+  const rendered = await call("tools/call", { name: "render_diagram", arguments: { id: diagram.id, maxSize: 400 } });
+  assert.equal(rendered.isError, false, rendered.content.at(-1)?.text);
+  assert.equal(rendered.content[0].type, "image");
+  assert.equal(rendered.content[0].mimeType, "image/png");
+  assert.deepEqual(JSON.parse(rendered.content[1].text).warnings, []);
   assert.equal((await tool("get_diagram", { id: diagram.id })).scene.elements.length, 6);
 
   const profile = path.join(scratch, "Chrome");

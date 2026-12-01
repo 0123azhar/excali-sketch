@@ -154,6 +154,15 @@ public struct UpstreamRelease: Decodable, Sendable {
         return release
     }
 
+    /// Whether moving from `current` may break callers under semver: a new major,
+    /// or a new minor while the major is still 0.
+    public func isBreaking(from current: String) -> Bool {
+        let old = current.split(separator: ".").compactMap { Int($0) }
+        let new = version.split(separator: ".").compactMap { Int($0) }
+        guard old.count == 3, new.count == 3 else { return true }
+        return old[0] != new[0] || (old[0] == 0 && old[1] != new[1])
+    }
+
     public func isNewer(than current: String) -> Bool {
         let components: (String) -> [Int] = { $0.split(separator: ".").compactMap { Int($0) } }
         return components(current).lexicographicallyPrecedes(components(version))
@@ -251,6 +260,11 @@ public struct EditorUpdater: Sendable {
             try reader.seek(toOffset: end > 4000 ? end - 4000 : 0)
             let tail = try reader.readToEnd() ?? Data()
             let text = String(decoding: tail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let reasons = text.range(of: "Compatibility check failed:") {
+                throw LocalError("This Excalidraw release isn't compatible with the app's editor, "
+                    + "so your current editor was kept.\n" + text[reasons.upperBound...]
+                        .trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             throw LocalError("The editor update failed.\n\(text)")
         }
     }

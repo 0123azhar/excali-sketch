@@ -124,13 +124,53 @@ public struct DiagramLibrary: Sendable {
         }
     }
 
-    public func importFile(_ file: URL) throws -> DiagramSummary {
-        let bytes = try Self.readScene(file)
+    /// Saves a scene file to the library. A given `title` is used as is; otherwise the file's saved title or name is used.
+    /// Pass `id` and `revision` to replace an existing diagram.
+    public func importFile(_ file: URL, title: String? = nil, id: UUID? = nil, revision: String? = nil) throws -> DiagramSummary {
+        let bytes: Data
+        do {
+            bytes = try Self.readScene(file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            throw DiagramError.invalid("No file exists at \(file.path).")
+        }
+        if let title { return try save(title: title, scene: bytes, id: id, revision: revision) }
         let scene = try Self.validate(bytes)
-        let title = (scene["localTitle"] as? String) ?? file.deletingPathExtension().lastPathComponent
-        let cleaned = title.components(separatedBy: .controlCharacters).joined(separator: " ")
+        let derived = (scene["localTitle"] as? String) ?? file.deletingPathExtension().lastPathComponent
+        let cleaned = derived.components(separatedBy: .controlCharacters).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return try save(title: cleaned.isEmpty ? "Imported diagram" : String(cleaned.prefix(100)), scene: bytes)
+        return try save(title: cleaned.isEmpty ? "Imported diagram" : String(cleaned.prefix(100)), scene: bytes,
+                        id: id, revision: revision)
+    }
+
+    /// Writes a saved diagram to `file` as a native .excalidraw scene. An existing file is replaced only when `overwrite` is true.
+    public func export(_ id: UUID, to file: URL, overwrite: Bool = false) throws {
+        let record = try load(id)
+        let manager = FileManager.default
+        var isDirectory: ObjCBool = false
+        if manager.fileExists(atPath: file.path, isDirectory: &isDirectory) {
+            guard !isDirectory.boolValue else { throw DiagramError.invalid("\(file.path) is a folder; give a file path.") }
+            guard overwrite else { throw DiagramError.invalid("\(file.path) already exists. Set overwrite to replace it.") }
+        }
+        let folder = file.deletingLastPathComponent()
+        guard manager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw DiagramError.invalid("The folder \(folder.path) does not exist.")
+        }
+        try record.scene.write(to: file, options: .atomic)
+    }
+
+    /// Permanently removes a diagram. The revision must match the stored one, so a diagram edited since it was read is kept.
+    public func delete(_ id: UUID, revision: String) throws {
+        try workspace.withLock("diagrams.lock") {
+            let file = url(id)
+            let current: DiagramRecord
+            do {
+                current = try read(file, id: id)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                throw DiagramError.missing
+            }
+            guard current.summary.revision == revision else { throw DiagramError.conflict }
+            try FileManager.default.removeItem(at: file)
+        }
     }
 
     private func url(_ id: UUID) -> URL {

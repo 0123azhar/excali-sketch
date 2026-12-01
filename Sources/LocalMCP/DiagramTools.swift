@@ -1,23 +1,31 @@
+import CoreGraphics
 import Foundation
 import LocalCore
 import MCP
 
-public func makeDiagramMCPServer(workspace: Workspace, port: Int? = nil, editorVersion: String? = nil) async -> Server {
+/// Builds the MCP server. `fileAccess` adds the tools that read and write local file paths; only the user's own stdio
+/// helper enables it, never the sandboxed HTTP route.
+public func makeDiagramMCPServer(workspace: Workspace, port: Int? = nil, editorVersion: String? = nil,
+                                 fileAccess: Bool = false) async -> Server {
     let service = Server(name: "excalidraw-local", version: Workspace.version,
-        instructions: "Create editable diagrams in the local Excalidraw library. Use create_diagram for shapes and arrows or save_scene for complete Excalidraw JSON. To replace a scene, get its current revision first. Open the returned editorURL when the macOS server is running.",
+        instructions: "Create editable diagrams in the local Excalidraw library. Use create_diagram for shapes and arrows or save_scene for complete Excalidraw JSON. To replace or delete a scene, get its current revision first. After saving, call render_diagram to see the result and fix any reported warnings. Open the returned editorURL when the macOS server is running."
+            + (fileAccess ? " For a large scene, write a .excalidraw file and use import_file instead of sending the JSON inline. export_diagram writes a saved diagram to a file." : ""),
         capabilities: .init(tools: .init()))
-    let tools = DiagramTools(workspace: workspace, port: port, editorVersion: editorVersion)
-    await service.withMethodHandler(ListTools.self) { _ in .init(tools: DiagramTools.definitions) }
+    let tools = DiagramTools(workspace: workspace, port: port, editorVersion: editorVersion, fileAccess: fileAccess)
+    await service.withMethodHandler(ListTools.self) { _ in .init(tools: DiagramTools.definitions(fileAccess: fileAccess)) }
     await service.withMethodHandler(CallTool.self) { request in await tools.call(request) }
     return service
 }
 
-private struct DiagramTools: Sendable {
+struct DiagramTools: Sendable {
     let workspace: Workspace
     let port: Int?
     let editorVersion: String?
+    var fileAccess = false
 
-    static let definitions: [Tool] = [
+    static func definitions(fileAccess: Bool) -> [Tool] { fileAccess ? libraryTools + fileTools : libraryTools }
+
+    static let libraryTools: [Tool] = [
         tool("get_server_status", "Check whether the local editor is running and get its URL.",
              schema: object([:]), readOnly: true),
         tool("list_diagrams", "List saved diagrams, newest first, with IDs, revisions, and editor URLs.",
@@ -28,14 +36,14 @@ private struct DiagramTools: Sendable {
         tool("get_diagram", "Read a saved diagram and its revision. Embedded files are omitted unless requested. An update without files retains existing attachments.",
              schema: object(["id": id, "includeFiles": ["type": "boolean", "default": false]],
                             required: ["id"]), readOnly: true),
-        tool("create_diagram", "Create a diagram from labeled rectangles, ellipses, diamonds, and arrows. Omit coordinates for a grid or set x and y to position nodes on the canvas.",
+        tool("create_diagram", "Create a diagram from labeled rectangles, ellipses, diamonds, and arrows. Nodes grow to fit their labels (wrapped at 36 characters per line). Omit coordinates for an automatic grid, or set x and y and leave room between nodes.",
              schema: object([
                 "title": title,
                 "nodes": [
                     "type": "array", "minItems": 1, "maxItems": 80,
                     "items": object([
                         "id": ["type": "string", "minLength": 1, "maxLength": 64],
-                        "label": ["type": "string", "minLength": 1, "maxLength": 100],
+                        "label": ["type": "string", "minLength": 1, "maxLength": .int(DiagramBuilder.maximumLabelLength)],
                         "shape": ["type": "string", "enum": ["rectangle", "ellipse", "diamond"]],
                         "x": ["type": "number", "minimum": -100000, "maximum": 100000],
                         "y": ["type": "number", "minimum": -100000, "maximum": 100000],
@@ -46,13 +54,15 @@ private struct DiagramTools: Sendable {
                     "type": "array", "maxItems": 150,
                     "items": object([
                         "from": ["type": "string"], "to": ["type": "string"],
-                        "label": ["type": "string", "maxLength": 100]
+                        "label": ["type": "string", "maxLength": .int(DiagramBuilder.maximumEdgeLabelLength)],
+                        "color": ["type": "string", "pattern": "^#[A-Fa-f0-9]{6}$"],
+                        "style": ["type": "string", "enum": ["solid", "dashed", "dotted"]]
                     ], required: ["from", "to"])
                 ]
              ], required: ["title", "nodes"]), readOnly: false),
         tool("save_scene", "Save a complete version 2 Excalidraw scene. Omit ID and revision to create a diagram. Include both to replace an existing diagram.",
              schema: object([
-                "title": title, "id": id, "revision": ["type": "string", "pattern": "^[a-f0-9]{64}$"],
+                "title": title, "id": id, "revision": revision,
                 "scene": [
                     "type": "object", "required": ["type", "version", "elements"],
                     "properties": [
@@ -62,11 +72,37 @@ private struct DiagramTools: Sendable {
                         "appState": ["type": "object"], "files": ["type": "object"]
                     ]
                 ]
-             ], required: ["title", "scene"]), readOnly: false, replaces: true)
+             ], required: ["title", "scene"]), readOnly: false, replaces: true),
+        tool("render_diagram", "Render a saved diagram as a PNG so you can check its layout. Shows shapes, arrows, and text at their saved positions without Excalidraw's hand-drawn style; embedded images appear as crossed boxes. Use region, in scene coordinates, to zoom into part of a large diagram. Also lists structural warnings such as detached arrows.",
+             schema: object([
+                "id": id,
+                "region": object([
+                    "x": ["type": "number"], "y": ["type": "number"],
+                    "width": ["type": "number", "exclusiveMinimum": 0], "height": ["type": "number", "exclusiveMinimum": 0]
+                ], required: ["x", "y", "width", "height"]),
+                "maxSize": ["type": "integer", "minimum": 64, "maximum": .int(SceneRenderer.maximumDimension),
+                            "default": .int(SceneRenderer.defaultDimension),
+                            "description": "Longest image side in pixels."]
+             ], required: ["id"]), readOnly: true),
+        tool("delete_diagram", "Permanently delete a saved diagram. Requires its current revision from list_diagrams or get_diagram.",
+             schema: object(["id": id, "revision": revision], required: ["id", "revision"]), readOnly: false, replaces: true)
+    ]
+
+    static let fileTools: [Tool] = [
+        tool("import_file", "Save a local .excalidraw file to the library without sending its JSON. Include id and revision to replace an existing diagram.",
+             schema: object([
+                "path": path, "title": title, "id": id, "revision": revision
+             ], required: ["path"]), readOnly: false, replaces: true),
+        tool("export_diagram", "Write a saved diagram to a local .excalidraw file, for example inside a repository.",
+             schema: object([
+                "id": id, "path": path, "overwrite": ["type": "boolean", "default": false]
+             ], required: ["id", "path"]), readOnly: false, replaces: true)
     ]
 
     private static var id: Value { ["type": "string", "format": "uuid"] }
     private static var title: Value { ["type": "string", "minLength": 1, "maxLength": 100] }
+    private static var revision: Value { ["type": "string", "pattern": "^[a-f0-9]{64}$"] }
+    private static var path: Value { ["type": "string", "minLength": 1, "description": "Absolute path to a .excalidraw file; ~ is expanded."] }
 
     private static func object(_ properties: [String: Value], required: [String] = []) -> Value {
         ["type": "object", "properties": .object(properties), "required": .array(required.map(Value.string)),
@@ -85,7 +121,7 @@ private struct DiagramTools: Sendable {
         do {
             let settings = try port.map { ServerSettings(port: $0) } ?? workspace.settings()
             try settings.validate()
-            let result: [String: Any]
+            var result: [String: Any]
             switch request.name {
             case "get_server_status":
                 result = await status(settings)
@@ -106,6 +142,19 @@ private struct DiagramTools: Sendable {
                     payload["scene"] = scene
                 }
                 result = payload
+            case "render_diagram":
+                let record = try library.load(try identifier(arguments["id"]))
+                let rendering = try SceneRenderer.render(record.scene, region: try region(arguments["region"]),
+                    maxDimension: integer("maxSize", from: arguments, default: SceneRenderer.defaultDimension))
+                var details = rendering.json()
+                details["id"] = record.summary.id.uuidString.lowercased()
+                details["revision"] = record.summary.revision
+                details["warnings"] = SceneLint.warnings(in: record.scene)
+                let bytes = try JSONSerialization.data(withJSONObject: details, options: [.sortedKeys, .withoutEscapingSlashes])
+                return .init(content: [.image(data: rendering.png.base64EncodedString(), mimeType: "image/png",
+                                              annotations: nil, _meta: nil),
+                                       .text(text: String(decoding: bytes, as: UTF8.self), annotations: nil, _meta: nil)],
+                             isError: false)
             case "create_diagram":
                 let builder = try JSONDecoder().decode(DiagramBuilder.self, from: JSONEncoder().encode(arguments))
                 let saved = try library.save(title: builder.title, scene: builder.scene())
@@ -115,19 +164,42 @@ private struct DiagramTools: Sendable {
                     throw LocalError("Provide a title and a version 2 Excalidraw scene.")
                 }
                 let id = try arguments["id"].map { try identifier($0) }
-                let revision = try arguments["revision"].map { value in
-                    guard let text = value.stringValue else { throw LocalError("Provide the current revision.") }
+                let saved = try library.save(title: title, scene: JSONEncoder().encode(scene), id: id,
+                                             revision: revision(arguments["revision"]))
+                result = saved.json(settings: settings)
+            case "delete_diagram":
+                let id = try identifier(arguments["id"])
+                guard let current = try revision(arguments["revision"]) else {
+                    throw LocalError("Provide the diagram's current revision from list_diagrams or get_diagram.")
+                }
+                try library.delete(id, revision: current)
+                result = ["deleted": id.uuidString.lowercased()]
+            case "import_file" where fileAccess:
+                let file = try fileURL(arguments["path"])
+                let title = try arguments["title"].map { value in
+                    guard let text = value.stringValue else { throw LocalError("Provide the title as text.") }
                     return text
                 }
-                let saved = try library.save(title: title, scene: JSONEncoder().encode(scene), id: id, revision: revision)
+                let saved = try library.importFile(file, title: title, id: arguments["id"].map { try identifier($0) },
+                                                   revision: revision(arguments["revision"]))
                 result = saved.json(settings: settings)
+            case "export_diagram" where fileAccess:
+                let id = try identifier(arguments["id"])
+                let file = try fileURL(arguments["path"])
+                try library.export(id, to: file, overwrite: boolean("overwrite", from: arguments))
+                result = ["id": id.uuidString.lowercased(), "path": file.path]
             default:
                 throw LocalError("Unknown Excalidraw tool.")
+            }
+            if ["create_diagram", "save_scene", "import_file"].contains(request.name),
+               let id = (result["id"] as? String).flatMap(UUID.init(uuidString:)) {
+                let warnings = SceneLint.warnings(in: try library.load(id).scene)
+                if !warnings.isEmpty { result["warnings"] = warnings }
             }
             let bytes = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes])
             return response(String(decoding: bytes, as: UTF8.self))
         } catch let error as DecodingError {
-            return response("Invalid tool inputs. \(error)", failed: true)
+            return response("Invalid tool inputs: " + Self.describe(error), failed: true)
         } catch {
             return response(error.localizedDescription, failed: true)
         }
@@ -142,6 +214,54 @@ private struct DiagramTools: Sendable {
             throw LocalError("Provide a diagram ID from list_diagrams.")
         }
         return id
+    }
+
+    /// An optional scene rectangle `{x, y, width, height}` with a positive size.
+    private func region(_ value: Value?) throws -> CGRect? {
+        guard let value else { return nil }
+        guard let object = value.objectValue,
+              let x = object["x"].flatMap(Self.double), let y = object["y"].flatMap(Self.double),
+              let width = object["width"].flatMap(Self.double), let height = object["height"].flatMap(Self.double),
+              width > 0, height > 0 else {
+            throw LocalError("Give region as numbers x, y, width, and height, with a positive width and height.")
+        }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private static func double(_ value: Value) -> Double? { value.doubleValue ?? value.intValue.map(Double.init) }
+
+    private func revision(_ value: Value?) throws -> String? {
+        try value.map { value in
+            guard let text = value.stringValue else { throw LocalError("Provide the current revision as text.") }
+            return text
+        }
+    }
+
+    /// An absolute path to a .excalidraw (or, for reading, .json) file, with `~` expanded.
+    private func fileURL(_ value: Value?) throws -> URL {
+        guard let raw = value?.stringValue, !raw.isEmpty else { throw LocalError("Provide a file path.") }
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { throw LocalError("Use an absolute file path; \(raw) is relative.") }
+        let file = URL(fileURLWithPath: expanded).standardizedFileURL
+        guard ["excalidraw", "json"].contains(file.pathExtension.lowercased()) else {
+            throw LocalError("Use a .excalidraw file path.")
+        }
+        return file
+    }
+
+    /// A readable account of a decoding failure, such as "nodes[3].label is required."
+    static func describe(_ error: DecodingError) -> String {
+        func path(_ keys: [any CodingKey]) -> String {
+            keys.map { $0.intValue.map { "[\($0)]" } ?? "." + $0.stringValue }.joined()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        }
+        switch error {
+        case .keyNotFound(let key, let context): return path(context.codingPath + [key]) + " is required."
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+            let location = path(context.codingPath)
+            return (location.isEmpty ? "" : location + ": ") + context.debugDescription
+        @unknown default: return String(describing: error)
+        }
     }
 
     private func integer(_ key: String, from arguments: [String: Value], default fallback: Int) throws -> Int {

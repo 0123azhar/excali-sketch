@@ -26,6 +26,6 @@ let package = Package(
             "LocalCore", "LocalMCP",
             .product(name: "MCP", package: "swift-sdk")
         ]),
-        .testTarget(name: "LocalTests", dependencies: ["LocalCore", "LocalHTTP"])
+        .testTarget(name: "LocalTests", dependencies: ["LocalCore", "LocalMCP", "LocalHTTP", .product(name: "MCP", package: "swift-sdk")])
     ]
 )

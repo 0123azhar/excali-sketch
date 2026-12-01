@@ -23,12 +23,18 @@ Try this prompt. “Create an editable Excalidraw diagram showing Request → Pr
 | Tool | Operation |
 | --- | --- |
 | `get_server_status` | Get the editor URL, connection status, and active editor version |
-| `create_diagram` | Create labeled shapes and arrows, with optional coordinates |
+| `create_diagram` | Create labeled shapes and arrows, with optional coordinates. Nodes grow to fit their labels, which wrap at 36 characters; arrows take an optional `color` and `style` (`solid`, `dashed`, `dotted`). Errors name the node or arrow and the rule it breaks |
 | `list_diagrams` | Find saved diagrams, with pagination |
 | `get_diagram` | Read a scene and its revision. Request `includeFiles` when you need embedded image data. An update without `files` retains attachments |
+| `render_diagram` | Render a saved diagram as a PNG so an agent can check its layout. Draws shapes, arrows, and text at their saved positions without the hand-drawn style. `region` zooms into part of a large diagram and `maxSize` limits the longest side (64–4096 px). Runs in the app sandbox with no file or network access |
 | `save_scene` | Save complete version 2 Excalidraw JSON. Replacing a diagram requires its ID and current revision |
+| `delete_diagram` | Permanently delete a diagram. Requires its current revision, so a diagram edited since it was read is kept |
+| `import_file` | Bundled helper only. Save a local `.excalidraw` file by absolute path, so large scenes need not pass through the conversation. Include `id` and `revision` to replace a diagram |
+| `export_diagram` | Bundled helper only. Write a diagram to a local `.excalidraw` file, for example in a repository. Replaces an existing file only with `overwrite` |
 
-The bundled helper uses standard I/O and runs on the same Mac as the app. For a remote VS Code workspace, configure a local client session if you want to use this Mac's library.
+`create_diagram`, `save_scene`, `import_file`, and `render_diagram` also return `warnings` for problems the editor loads silently but draws wrongly: duplicate element IDs, references to missing elements, and bound arrows whose ends sit more than 40 units from their element.
+
+The bundled helper uses standard I/O and runs on the same Mac as the app. It runs as your user, so it can read and write the file paths you give it. The Mac App Store build's HTTP route has no file-path tools. For a remote VS Code workspace, configure a local client session if you want to use this Mac's library.
 
 ## Update the editor
 

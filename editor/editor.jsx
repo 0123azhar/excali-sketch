@@ -6,6 +6,17 @@ import "./editor.css";
 
 const requestedID = new URLSearchParams(location.search).get("diagram");
 
+// Keeps the save bar usable and explains recovery if the upstream editor throws.
+class EditorBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <p className="editor-error" role="alert">The editor stopped working. {"If this started after an editor update, choose Roll Back in Excalidraw Local's Server panel."}</p>
+      : this.props.children;
+  }
+}
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
@@ -92,12 +103,12 @@ function App() {
         <span className="message" role="status">{message}</span>
       </form>
       <section className="canvas" aria-label="Diagram editor">
-        {loaded && <Excalidraw
+        {loaded && <EditorBoundary><Excalidraw
           theme={theme}
           initialData={record ? { ...record.scene, scrollToContent: true } : undefined}
           excalidrawAPI={(instance) => { editor.current = instance; setReady(true); }}
           UIOptions={{ canvasActions: { export: { saveFileToDisk: true } } }}
-        />}
+        /></EditorBoundary>}
       </section>
     </main>
   );

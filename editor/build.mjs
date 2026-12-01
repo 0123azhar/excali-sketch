@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { checkCompatibility } from "./check.mjs";
 import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,13 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const upstream = path.join(root, "node_modules/@excalidraw/excalidraw");
 const { version } = JSON.parse(await readFile(path.join(upstream, "package.json"), "utf8"));
 const output = path.join(root, "web");
+
+try {
+  await checkCompatibility(root);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 
 const result = await build({
   absWorkingDir: root,

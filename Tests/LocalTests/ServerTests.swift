@@ -70,6 +70,8 @@ struct ServerTests {
         let (tools, toolsStatus) = try await rpc("tools/list")
         #expect(toolsStatus == 200)
         #expect(String(decoding: tools, as: UTF8.self).contains("create_diagram"))
+        #expect(String(decoding: tools, as: UTF8.self).contains("delete_diagram"))
+        #expect(!String(decoding: tools, as: UTF8.self).contains("import_file"))
 
         let (result, resultStatus) = try await rpc("tools/call", params: [
             "name": "create_diagram",
@@ -78,6 +80,16 @@ struct ServerTests {
         #expect(resultStatus == 200)
         #expect(String(decoding: result, as: UTF8.self).contains("Via HTTP"))
         #expect(try DiagramLibrary(workspace).list().items.first?.title == "Via HTTP")
+
+        // The Store build's only MCP route can render, since rendering needs no file access.
+        #expect(String(decoding: tools, as: UTF8.self).contains("render_diagram"))
+        let id = try #require(DiagramLibrary(workspace).list().items.first?.id.uuidString)
+        let (rendered, renderStatus) = try await rpc("tools/call", params: [
+            "name": "render_diagram", "arguments": ["id": id, "maxSize": 200]
+        ])
+        #expect(renderStatus == 200)
+        let text = String(decoding: rendered, as: UTF8.self)
+        #expect(text.contains("\"image\"") && text.contains("image/png") && !text.contains("\"isError\":true"))
     }
 
     private func exerciseServer(port: Int, workspace: Workspace) async throws {
