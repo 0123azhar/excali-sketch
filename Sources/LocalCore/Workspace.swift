@@ -9,7 +9,7 @@ public struct LocalError: LocalizedError, Sendable {
 
 public struct Workspace: Sendable {
     public static let name = "Excalidraw Local"
-    public static let version = "1.0.1"
+    public static let version = "1.1.0"
     public let root: URL
 
     public init(root: URL? = nil) {

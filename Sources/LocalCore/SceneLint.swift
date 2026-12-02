@@ -3,7 +3,8 @@ import Foundation
 
 /// Structural problems the Excalidraw editor loads without complaint but draws wrongly: duplicate IDs, references to
 /// elements that do not exist, bound arrows whose ends no longer reach the element they are bound to, and labels too big
-/// for their shape.
+/// for their shape. It also reports layout problems a reader would notice: arrows that run through shapes they do not
+/// connect, arrow labels that overlap other labels or shapes, and shapes that partly overlap.
 public enum SceneLint {
     public static let defaultLimit = 20
     /// How far, in scene units, a bound arrow end may sit from its element before it counts as detached.
@@ -74,8 +75,80 @@ public enum SceneLint {
                 }
             }
         }
+        found += layoutWarnings(live, byID: byID)
         guard found.count > limit else { return found }
         return Array(found.prefix(limit)) + ["… and \(found.count - limit) more."]
+    }
+
+    static func layoutWarnings(_ live: [[String: Any]], byID: [String: [String: Any]]) -> [String] {
+        let shapeTypes: Set<String> = ["rectangle", "ellipse", "diamond"]
+        let shapes = live.compactMap { e -> (id: String, frame: CGRect, groups: Set<String>)? in
+            guard shapeTypes.contains(e["type"] as? String ?? ""), let id = e["id"] as? String,
+                  let frame = SceneRenderer.bounds(of: e), frame.width > 0, frame.height > 0 else { return nil }
+            return (id, frame, Set(e["groupIds"] as? [String] ?? []))
+        }
+        // A shape that holds another shape is a boundary, such as a deployment node or a legend; arrows may cross it.
+        let leaves = shapes.filter { outer in !shapes.contains { $0.id != outer.id && outer.frame.contains($0.frame) } }
+        var names: [String: String] = [:]
+        for e in live where e["type"] as? String == "text" {
+            if let container = e["containerId"] as? String, let text = e["text"] as? String {
+                names[container] = String((text.components(separatedBy: "\n").first ?? text).prefix(48))
+            }
+        }
+        for shape in shapes where names[shape.id] == nil {
+            if let sibling = shapes.first(where: { $0.id != shape.id && !$0.groups.isDisjoint(with: shape.groups) && names[$0.id] != nil }) {
+                names[shape.id] = names[sibling.id]
+            }
+        }
+        func name(_ id: String) -> String { "\"\(names[id] ?? id)\"" }
+        func related(_ a: Set<String>, _ b: Set<String>) -> Bool { !a.isDisjoint(with: b) }
+        var found: [String] = []
+        var labels: [(id: String, arrow: String, frame: CGRect)] = []
+        for e in live where e["type"] as? String == "text" {
+            guard let container = e["containerId"] as? String, let owner = byID[container], owner["type"] as? String == "arrow",
+                  let frame = SceneRenderer.bounds(of: e), frame.width > 0 else { continue }
+            labels.append((e["id"] as? String ?? "?", container, frame))
+        }
+        for arrow in live where arrow["type"] as? String == "arrow" {
+            let id = arrow["id"] as? String ?? "?"
+            let ends = [arrow["startBinding"], arrow["endBinding"]].compactMap { ($0 as? [String: Any])?["elementId"] as? String }
+            guard ends.count == 2 else { continue }
+            let endGroups = ends.reduce(into: Set<String>()) { all, end in all.formUnion(shapes.first { $0.id == end }?.groups ?? []) }
+            let x = SceneRenderer.number(arrow["x"]) ?? 0, y = SceneRenderer.number(arrow["y"]) ?? 0
+            let points = SceneRenderer.points(of: arrow).map { CGPoint(x: x + $0.x, y: y + $0.y) }
+            let segments = zip(points, points.dropFirst()).map { ($0, $1) }
+            for shape in leaves where !ends.contains(shape.id) && !related(shape.groups, endGroups) {
+                guard segments.contains(where: { ArrowRouter.intersects($0.0, $0.1, shape.frame.insetBy(dx: 4, dy: 4)) }) else { continue }
+                found.append("Arrow \(names[id].map { "\"\($0)\"" } ?? "\"\(id)\"") from \(name(ends[0])) to \(name(ends[1])) passes through \(name(shape.id)); "
+                             + "move that shape or bend the arrow around it.")
+            }
+        }
+        for (i, label) in labels.enumerated() {
+            for other in labels[..<i] where other.frame.intersects(label.frame) {
+                found.append("Arrow labels \(name(other.arrow)) and \(name(label.arrow)) overlap; move a node or bend one arrow.")
+            }
+            let ends = [byID[label.arrow]?["startBinding"], byID[label.arrow]?["endBinding"]]
+                .compactMap { ($0 as? [String: Any])?["elementId"] as? String }
+            for shape in leaves where shape.frame.insetBy(dx: 2, dy: 2).intersects(label.frame) {
+                found.append("Arrow label \(name(label.arrow)) overlaps \(ends.contains(shape.id) ? "its own end " : "")shape \(name(shape.id)); "
+                             + "leave more room between the nodes.")
+            }
+        }
+        // Free text such as titles and boundary captions.
+        let captions = live.filter { $0["type"] as? String == "text" && $0["containerId"] as? String == nil }
+        for label in labels {
+            for text in captions {
+                guard let frame = SceneRenderer.bounds(of: text), frame.intersects(label.frame) else { continue }
+                let words = String(((text["text"] as? String) ?? "").components(separatedBy: "\n").first?.prefix(48) ?? "")
+                found.append("Arrow label \(name(label.arrow)) overlaps the text \"\(words)\"; move the text or a node.")
+            }
+        }
+        for (i, shape) in leaves.enumerated() {
+            for other in leaves[..<i] where !related(shape.groups, other.groups) && other.frame.insetBy(dx: 1, dy: 1).intersects(shape.frame) {
+                found.append("Shapes \(name(other.id)) and \(name(shape.id)) overlap; move one of them.")
+            }
+        }
+        return found
     }
 
     /// Why a bound label spills out of its shape, or nil when it fits. Arrow labels have no box to fit and are skipped.
