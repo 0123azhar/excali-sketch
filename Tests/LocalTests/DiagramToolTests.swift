@@ -138,7 +138,7 @@ struct DiagramToolCallTests {
         let scene = try #require(JSONSerialization.jsonObject(with: record.scene) as? [String: Any])
         let elements = try #require(scene["elements"] as? [[String: Any]])
         let frames = Set(elements.filter { $0["type"] as? String == "frame" }.compactMap { $0["id"] as? String })
-        #expect(frames.count == 5)
+        #expect(frames.count == 6 && frames.contains(C4Model.indexFrameID))
         #expect(elements.filter { $0["type"] as? String != "frame" }.allSatisfy { frames.contains($0["frameId"] as? String ?? "") })
         for element in elements {
             guard let target = (element["customData"] as? [String: String])?["c4Target"] else { continue }
@@ -190,15 +190,16 @@ struct DiagramToolCallTests {
         let original = try exampleModel()
         let relationships = try #require(original["relationships"]?.arrayValue)
         let first = try #require(relationships.first?.objectValue)
-        for duplicate: Value in [
-            .object(first.merging(["label": "Also calls"]) { $1 }),
-            .object(first.merging(["from": first["to"]!, "to": first["from"]!, "label": "Answers"]) { $1 })
-        ] {
-            var model = original
-            model["relationships"] = .array(relationships + [duplicate])
-            let result = await call(tools, "create_c4_model", model)
-            #expect(result.failed && result.text.contains("Combine them"), "\(result.text)")
-        }
+        var duplicated = original
+        duplicated["relationships"] = .array(relationships + [.object(first.merging(["label": "Also calls"]) { $1 })])
+        let duplicate = await call(tools, "create_c4_model", duplicated)
+        #expect(duplicate.failed && duplicate.text.contains("Combine them"), "\(duplicate.text)")
+        // The opposite direction is a separate fact, such as a callback, and is drawn as its own arrow.
+        var reversed = original
+        reversed["relationships"] = .array(relationships + [.object(first.merging(["from": first["to"]!, "to": first["from"]!, "label": "Answers"]) { $1 })])
+        reversed["dryRun"] = true
+        let opposite = await call(tools, "create_c4_model", reversed)
+        #expect(!opposite.failed, "\(opposite.text)")
         let system = try #require(original["system"]?.stringValue)
         var crowded = original
         let people = (0..<81).map { i -> Value in

@@ -281,6 +281,25 @@ final class AppModel {
         }
     }
 
+    /// Saves a C4 model diagram as text: one Markdown document with everything, or a single format.
+    func exportC4(_ diagram: DiagramSummary, format: C4Model.ExportFormat) {
+        do {
+            let record = try DiagramLibrary(workspace).load(diagram.id)
+            let stored = try C4Model.stored(in: record.scene)
+            let text = try stored.model.text(format, source: stored.source)
+            let picker = NSSavePanel()
+            let fileExtension = C4Model.fileExtension(format)
+            picker.allowedContentTypes = [UTType(filenameExtension: fileExtension) ?? .plainText]
+            picker.nameFieldStringValue = diagram.title.replacingOccurrences(of: "/", with: "-") + "." + fileExtension
+            picker.prompt = "Export"
+            if picker.runModal() == .OK, let url = picker.url {
+                try Data(text.utf8).write(to: url, options: .atomic)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func revealLibrary() {
         do {
             try workspace.prepare()
