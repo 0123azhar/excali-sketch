@@ -97,7 +97,7 @@ try {
   assert.equal(initialized.protocolVersion, "2025-11-25");
   sendMCP({ method: "notifications/initialized" });
   const tools = await call("tools/list");
-  assert.equal(tools.tools.length, 10);
+  assert.equal(tools.tools.length, 12);
   assert(tools.tools.some((entry) => entry.name === "create_c4_model"));
   const tool = async (name, args = {}) => {
     const result = await call("tools/call", { name, arguments: args });

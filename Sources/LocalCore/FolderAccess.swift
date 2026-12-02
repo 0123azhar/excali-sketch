@@ -53,21 +53,32 @@ public struct FolderAccess: Sendable {
         }
     }
 
-    public func readScene(_ file: URL) throws -> Data {
+    public func readScene(_ file: URL) throws -> Data { try readFile(file) }
+
+    /// Reads a regular file inside a shared folder, such as a scene or a model, up to the library's size limit.
+    public func readFile(_ file: URL) throws -> Data {
         try inSharedDirectory(of: file) { directory, name in
             let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
-            guard fd >= 0 else { throw posixError() }
+            guard fd >= 0 else {
+                if errno == ENOENT { throw LocalError("No file exists at \(file.path).") }
+                throw posixError()
+            }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? handle.close() }
             var stat = Darwin.stat()
-            guard fstat(fd, &stat) == 0, stat.st_mode & S_IFMT == S_IFREG else { throw LocalError("Choose a regular Excalidraw file.") }
+            guard fstat(fd, &stat) == 0, stat.st_mode & S_IFMT == S_IFREG else { throw LocalError("\(file.path) is not a regular file.") }
             guard stat.st_size <= DiagramLibrary.maximumBytes else { throw DiagramError.tooLarge }
             return try handle.read(upToCount: DiagramLibrary.maximumBytes + 1) ?? Data()
         }
     }
 
     public func writeScene(_ bytes: Data, to file: URL, overwrite: Bool) throws {
-        try inSharedDirectory(of: file) { directory, name in
+        try writeFile(bytes, to: file, overwrite: overwrite)
+    }
+
+    /// Writes a file atomically inside a shared folder, creating missing folders below the shared one.
+    public func writeFile(_ bytes: Data, to file: URL, overwrite: Bool) throws {
+        try inSharedDirectory(of: file, create: true) { directory, name in
             let temporary = ".excalidraw-" + UUID().uuidString
             let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR)
             guard fd >= 0 else { throw posixError() }
@@ -86,7 +97,7 @@ public struct FolderAccess: Sendable {
     private func posixError() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
 
     /// Keep the directory open throughout the operation, including the final rename. Walk below the grant without following links.
-    private func inSharedDirectory<T>(of file: URL, _ body: (Int32, String) throws -> T) throws -> T {
+    private func inSharedDirectory<T>(of file: URL, create: Bool = false, _ body: (Int32, String) throws -> T) throws -> T {
         let granted = try folders()
         guard !granted.isEmpty else {
             throw LocalError("No folders are shared with agents. Add one under MCP Setup › Folders Agents Can Use in the app.")
@@ -95,22 +106,45 @@ public struct FolderAccess: Sendable {
             guard let url = resolve(folder) else { continue }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let root = url.standardizedFileURL.resolvingSymlinksInPath()
-            let parent = file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            let root = Self.resolved(url)
+            let parent = Self.resolved(file.deletingLastPathComponent())
             guard parent.pathComponents.starts(with: root.pathComponents) else { continue }
             let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
             var fd = open(root.path, flags)
             guard fd >= 0 else { throw posixError() }
             defer { close(fd) }
+            var reached = root
             for component in parent.pathComponents.dropFirst(root.pathComponents.count) {
-                let next = openat(fd, component, flags)
-                guard next >= 0 else { throw posixError() }
+                reached.append(path: component)
+                var next = openat(fd, component, flags)
+                if next < 0, errno == ENOENT, create {
+                    guard mkdirat(fd, component, 0o755) == 0 || errno == EEXIST else { throw posixError() }
+                    next = openat(fd, component, flags)
+                }
+                guard next >= 0 else {
+                    if errno == ENOENT { throw LocalError("The folder \(reached.path) does not exist.") }
+                    if errno == ENOTDIR || errno == ELOOP { throw LocalError("\(reached.path) is not a folder; links are not followed.") }
+                    throw posixError()
+                }
                 close(fd)
                 fd = next
             }
             return try body(fd, file.lastPathComponent)
         }
         throw LocalError("\(file.path) is outside the folders shared with agents. Add its folder under MCP Setup › Folders Agents Can Use in the app.")
+    }
+
+    /// Resolves links in the longest existing part of the path and keeps the missing rest, so a folder that does not
+    /// exist yet compares like its existing ancestors (Foundation drops /private only from paths that exist).
+    static func resolved(_ url: URL) -> URL {
+        var existing = url.standardizedFileURL, missing: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        var result = existing.resolvingSymlinksInPath()
+        for component in missing { result.append(path: component) }
+        return result
     }
 
     private func resolve(_ folder: AgentFolder) -> URL? {
