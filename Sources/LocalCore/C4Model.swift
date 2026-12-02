@@ -2,9 +2,46 @@ import CoreGraphics
 import Foundation
 
 /// A C4 model: people, software systems and the containers, components and code inside any of the systems, plus
-/// optional dynamic and deployment views. One plan of views drives both the Excalidraw scene and the text exports
-/// (Structurizr DSL, C4-PlantUML, Mermaid), so every format shows the same elements and relationships.
+/// optional dynamic and deployment views and the documentation that explains them (summary, assumptions, decisions,
+/// risks and notes). One plan of views drives both the Excalidraw scene and the text exports (Structurizr DSL,
+/// C4-PlantUML, Mermaid and a Markdown document), so every format shows the same elements and relationships.
 public struct C4Model: Decodable {
+    /// Size limits. Drawn boxes and arrow captions show a shortened excerpt of longer text; every export keeps it whole.
+    public enum Limits {
+        public static let elements = 400
+        public static let relationships = 1000
+        public static let name = 120
+        public static let description = 2000
+        public static let technology = 120
+        public static let label = 300
+        public static let tags = 10
+        public static let tag = 40
+        public static let members = 40
+        public static let member = 200
+        public static let properties = 30
+        public static let propertyKey = 64
+        public static let propertyValue = 1000
+        public static let owner = 120
+        public static let url = 500
+        public static let group = 80
+        public static let summary = 20_000
+        public static let assumptions = 200
+        public static let assumption = 2000
+        public static let decisions = 100
+        public static let decisionText = 5000
+        public static let risks = 200
+        public static let notes = 50
+        public static let noteBody = 50_000
+        public static let instanceCount = 10_000
+        /// Per view: what one Excalidraw frame can lay out.
+        public static let viewElements = 80
+        public static let viewRelationships = 150
+        /// Drawn excerpts.
+        static let drawnDescription = 280
+        static let drawnMember = 110
+        static let drawnMembers = 30
+    }
+
     enum Kind: String, Decodable {
         case person, system, container, component, code
 
@@ -44,6 +81,14 @@ public struct C4Model: Decodable {
         let shape: String?
         /// Code level: UML members such as "+run(spec: RunSpec) async throws -> RunResult".
         let members: [String]?
+        /// Who owns the element, such as a team or vendor.
+        let owner: String?
+        /// A link to the element's documentation or source.
+        let url: String?
+        /// Further facts such as port, protocol, auth, data owned or scaling.
+        let properties: [String: String]?
+        /// Siblings with the same group are drawn inside one dashed, named boundary.
+        let group: String?
     }
 
     struct Relationship: Decodable {
@@ -55,6 +100,8 @@ public struct C4Model: Decodable {
         let interaction: String?
         /// Code level: uses, depends, implements, extends, composes or aggregates.
         let uml: String?
+        /// Further facts such as port, payload format or frequency.
+        let properties: [String: String]?
     }
 
     struct Step: Decodable {
@@ -80,6 +127,9 @@ public struct C4Model: Decodable {
         let parent: String?
         /// Element IDs running on this node. A node with no instances and no child nodes is an infrastructure node.
         let instances: [String]?
+        /// How many identical nodes run, such as 3 replicas.
+        let count: Int?
+        let properties: [String: String]?
     }
 
     struct Deployment: Decodable {
@@ -89,6 +139,31 @@ public struct C4Model: Decodable {
         /// Extra relationships between infrastructure nodes or deployed elements. Model relationships between deployed
         /// elements are drawn automatically.
         let relationships: [Relationship]?
+    }
+
+    /// An architecture decision record.
+    struct Decision: Decodable {
+        let id: String
+        let title: String
+        /// proposed, accepted, superseded or deprecated.
+        let status: String?
+        let date: String?
+        let context: String?
+        let decision: String
+        let consequences: String?
+    }
+
+    struct Risk: Decodable {
+        let title: String
+        let description: String
+        /// low, medium or high.
+        let severity: String?
+        let recommendation: String?
+    }
+
+    struct Note: Decodable {
+        let title: String
+        let body: String
     }
 
     public let title: String
@@ -104,12 +179,24 @@ public struct C4Model: Decodable {
     let contextDepth: Int?
     let dynamicViews: [DynamicView]?
     let deployments: [Deployment]?
+    let summary: String?
+    let assumptions: [String]?
+    let decisions: [Decision]?
+    let risks: [Risk]?
+    let notes: [Note]?
 
     public struct View {
         public let level: String
         public let scope: String
         public let frameID: String
         public let name: String
+    }
+
+    public static let indexFrameID = "c4:index"
+    public static let notesFrameID = "c4:notes"
+
+    var hasDocumentation: Bool {
+        summary != nil || !(assumptions ?? []).isEmpty || !(decisions ?? []).isEmpty || !(risks ?? []).isEmpty || !(notes ?? []).isEmpty
     }
 
     // MARK: Plan
@@ -130,8 +217,11 @@ public struct C4Model: Decodable {
         let tags: [String]
         let external: Bool
         let parentBoundary: String?
+        let group: String?
         /// Shown in a context view because a neighbour relates to it, not the system itself.
         var indirect: Bool = false
+        /// One of the elements the view is about, drawn inside its boundary.
+        var member: Bool = false
     }
 
     struct Arrow {
@@ -149,6 +239,7 @@ public struct C4Model: Decodable {
         let technology: String?
         let description: String?
         let parent: String?
+        var count: Int? = nil
     }
 
     struct Plan {
@@ -157,9 +248,21 @@ public struct C4Model: Decodable {
         let arrows: [Arrow]
         let boundaries: [Boundary]
         let parentFrame: String?
+        /// Caption of the boundary drawn around the view's own elements, such as "Studio\n[Software System]".
+        var scopeCaption: String? = nil
     }
 
     static let umlKinds = ["uses", "depends", "implements", "extends", "composes", "aggregates"]
+
+    /// The element with this ID; every ID is checked before views are planned, so a miss is reported, never trapped.
+    static func entity(_ id: String, in catalog: [String: Entity]) throws -> Entity {
+        guard let entity = catalog[id] else { throw DiagramError.invalid("The model refers to \(id), which is not an element ID.") }
+        return entity
+    }
+
+    static func isInfrastructure(_ node: DeploymentNode, in deployment: Deployment) -> Bool {
+        (node.instances ?? []).isEmpty && !deployment.nodes.contains { $0.parent == node.id }
+    }
 
     func plan() throws -> [Plan] {
         let catalog = try validatedCatalog()
@@ -167,43 +270,44 @@ public struct C4Model: Decodable {
         let edges = relationships ?? []
         var drawn = Set<Int>()
         var plans: [Plan] = []
-        let systems = [catalog[system]!] + elements.filter { $0.kind == .system && $0.id != system && children[$0.id] != nil }
+        let systems = [try Self.entity(system, in: catalog)] + elements.filter { $0.kind == .system && $0.id != system && children[$0.id] != nil }
 
         func box(_ entity: Entity, role: Role) -> Box {
             Box(key: entity.id, entity: entity.id, kind: entity.kind.label, name: entity.name, technology: entity.technology,
                 description: entity.description, role: entity.external == true && role == .inScope ? .outside : role,
                 shape: entity.kind == .person || entity.shape == "person" ? "ellipse" : "rectangle",
                 cylinder: entity.shape == "database", members: entity.members, tags: entity.tags ?? [],
-                external: entity.external == true, parentBoundary: nil)
+                external: entity.external == true, parentBoundary: nil, group: entity.group)
         }
         func arrow(_ edge: Relationship, label: String? = nil, from: String? = nil, to: String? = nil) -> Arrow {
             Arrow(from: from ?? edge.from, to: to ?? edge.to, label: label ?? edge.label, technology: edge.technology,
                   async: edge.interaction == "async", uml: edge.uml)
         }
         func role(_ entity: Entity, owned: Bool) -> Role { entity.kind == .person ? .person : owned ? .inScope : .outside }
+        func caption(_ entity: Entity) -> String {
+            entity.name + "\n[" + entity.kind.label + (entity.technology.map { ": " + $0 } ?? "") + "]"
+        }
 
         // Static views: context, containers, components and code for every system with children.
-        var contextFrames: [String: String] = [:]
-        var staticViews: [(view: View, members: [Entity], parent: String?)] = []
+        var staticViews: [(view: View, members: [Entity], parent: String?, scope: Entity)] = []
         for focus in systems {
             let context = View(level: "context", scope: focus.id, frameID: "c4:context:\(focus.id)", name: "1 · System context · \(focus.name)")
-            contextFrames[focus.id] = context.frameID
-            staticViews.append((context, [focus], focus.id == system ? nil : "c4:context:\(system)"))
+            staticViews.append((context, [focus], focus.id == system ? nil : "c4:context:\(system)", focus))
             guard let containers = children[focus.id] else { continue }
             staticViews.append((View(level: "container", scope: focus.id, frameID: "c4:container:\(focus.id)", name: "2 · Containers · \(focus.name)"),
-                                containers, context.frameID))
+                                containers, context.frameID, focus))
             for container in containers {
                 guard let components = children[container.id] else { continue }
                 staticViews.append((View(level: "component", scope: container.id, frameID: "c4:component:\(container.id)",
-                                         name: "3 · Components · \(container.name)"), components, "c4:container:\(focus.id)"))
+                                         name: "3 · Components · \(container.name)"), components, "c4:container:\(focus.id)", container))
                 for component in components {
                     guard let codes = children[component.id] else { continue }
                     staticViews.append((View(level: "code", scope: component.id, frameID: "c4:code:\(component.id)",
-                                             name: "4 · Code · \(component.name)"), codes, "c4:component:\(container.id)"))
+                                             name: "4 · Code · \(component.name)"), codes, "c4:component:\(container.id)", component))
                 }
             }
         }
-        for (view, members, parent) in staticViews {
+        for (view, members, parent, scope) in staticViews {
             let context = view.level == "context"
             let owned = Set(members.map(\.id))
             var visible = members.map(\.id)
@@ -212,7 +316,7 @@ public struct C4Model: Decodable {
                 let neighbor = owned.contains(edge.from) ? edge.to : edge.from
                 // Include peers and outside dependencies, but never show the scope or its ancestors as neighbors.
                 guard neighbor != view.scope || context, !owned.contains(neighbor),
-                      catalog[neighbor]!.kind.depth <= members[0].kind.depth,
+                      try Self.entity(neighbor, in: catalog).kind.depth <= members[0].kind.depth,
                       !isAncestor(neighbor, of: view.scope, catalog: catalog) else {
                     if owned.contains(edge.from) && owned.contains(edge.to) { shown.append(index) }
                     continue
@@ -227,7 +331,7 @@ public struct C4Model: Decodable {
                 for neighbor in visible where neighbor != view.scope && !viewed.contains(neighbor) {
                     for edge in edges where edge.from == neighbor || edge.to == neighbor {
                         let other = edge.from == neighbor ? edge.to : edge.from
-                        guard catalog[other]!.kind.depth == 0, !visible.contains(other), !indirect.contains(other) else { continue }
+                        guard catalog[other]?.kind.depth == 0, !visible.contains(other), !indirect.contains(other) else { continue }
                         indirect.insert(other)
                     }
                 }
@@ -239,12 +343,16 @@ public struct C4Model: Decodable {
             }
             shown.sort()
             drawn.formUnion(shown)
-            let boxes = visible.map { id -> Box in
-                var item = box(catalog[id]!, role: role(catalog[id]!, owned: owned.contains(id)))
+            let boxes = try visible.map { id -> Box in
+                let entity = try Self.entity(id, in: catalog)
+                var item = box(entity, role: role(entity, owned: owned.contains(id)))
                 item.indirect = indirect.contains(id)
+                item.member = owned.contains(id)
                 return item
             }
-            plans.append(Plan(view: view, boxes: boxes, arrows: shown.map { arrow(edges[$0]) }, boundaries: [], parentFrame: parent))
+            var plan = Plan(view: view, boxes: boxes, arrows: shown.map { arrow(edges[$0]) }, boundaries: [], parentFrame: parent)
+            if ["container", "component"].contains(view.level) { plan.scopeCaption = caption(scope) }
+            plans.append(plan)
         }
 
         // Landscape: every person and system with the relationships between them.
@@ -253,10 +361,11 @@ public struct C4Model: Decodable {
         if landscape == true || !looseTop.isEmpty {
             let shown = edges.indices.filter { topLevel.contains(edges[$0].from) && topLevel.contains(edges[$0].to) }
             drawn.formUnion(shown)
-            let ids = elements.filter { $0.kind.depth == 0 }.map(\.id)
             let used = Set(shown.flatMap { [edges[$0].from, edges[$0].to] })
-            let boxes = ids.filter { used.contains($0) || landscape == true }.map { id in
-                box(catalog[id]!, role: catalog[id]!.kind == .person ? .person : catalog[id]!.external == true ? .outside : .inScope)
+            let boxes = elements.filter { $0.kind.depth == 0 && (used.contains($0.id) || landscape == true) }.map { entity -> Box in
+                var item = box(entity, role: entity.kind == .person ? .person : entity.external == true ? .outside : .inScope)
+                item.member = true
+                return item
             }
             plans.append(Plan(view: View(level: "landscape", scope: "landscape", frameID: "c4:landscape", name: "0 · System landscape"),
                               boxes: boxes, arrows: shown.map { arrow(edges[$0]) }, boundaries: [], parentFrame: "c4:context:\(system)"))
@@ -270,8 +379,8 @@ public struct C4Model: Decodable {
         for dynamic in dynamicViews ?? [] {
             var order: [String] = []
             for step in dynamic.steps { for id in [step.from, step.to] where !order.contains(id) { order.append(id) } }
-            let boxes = order.map { id -> Box in
-                let entity = catalog[id]!
+            let boxes = try order.map { id -> Box in
+                let entity = try Self.entity(id, in: catalog)
                 let inScope = dynamic.scope.map { $0 == id || isAncestor($0, of: id, catalog: catalog) } ?? true
                 return box(entity, role: role(entity, owned: inScope))
             }
@@ -289,31 +398,31 @@ public struct C4Model: Decodable {
         for deployment in deployments ?? [] {
             var boxes: [Box] = [], boundaries: [Boundary] = [], arrows: [Arrow] = []
             var instancesOf: [String: [String]] = [:]
-            let nested = Set(deployment.nodes.compactMap(\.parent))
             for node in deployment.nodes {
-                let instances = node.instances ?? []
-                if instances.isEmpty && !nested.contains(node.id) {
-                    boxes.append(Box(key: "n:\(node.id)", entity: nil, kind: "Infrastructure node", name: node.name, technology: node.technology,
-                                     description: node.description ?? "", role: .infrastructure, shape: "rectangle", cylinder: false,
-                                     members: nil, tags: [], external: false, parentBoundary: node.parent.map { "b:\($0)" }))
+                if Self.isInfrastructure(node, in: deployment) {
+                    boxes.append(Box(key: "n:\(node.id)", entity: nil, kind: "Infrastructure node", name: node.name + Self.times(node.count),
+                                     technology: node.technology, description: node.description ?? "", role: .infrastructure,
+                                     shape: "rectangle", cylinder: false, members: nil, tags: [], external: false,
+                                     parentBoundary: node.parent.map { "b:\($0)" }, group: nil))
                     continue
                 }
                 boundaries.append(Boundary(key: "b:\(node.id)", name: node.name, technology: node.technology,
-                                           description: node.description, parent: node.parent.map { "b:\($0)" }))
-                for id in instances {
-                    let entity = catalog[id]!
+                                           description: node.description, parent: node.parent.map { "b:\($0)" }, count: node.count))
+                for id in node.instances ?? [] {
+                    let entity = try Self.entity(id, in: catalog)
                     let key = "i:\(node.id):\(id)"
                     let inScope = id == system || isAncestor(system, of: id, catalog: catalog)
                     let base = box(entity, role: role(entity, owned: inScope))
                     boxes.append(Box(key: key, entity: id, kind: base.kind, name: base.name, technology: base.technology,
                                      description: base.description, role: base.role, shape: base.shape, cylinder: base.cylinder,
-                                     members: nil, tags: base.tags, external: base.external, parentBoundary: "b:\(node.id)"))
+                                     members: nil, tags: base.tags, external: base.external, parentBoundary: "b:\(node.id)", group: nil))
                     instancesOf[id, default: []].append(key)
                 }
             }
             for edge in edges {
                 for from in instancesOf[edge.from] ?? [] { for to in instancesOf[edge.to] ?? [] { arrows.append(arrow(edge, from: from, to: to)) } }
             }
+            // Validation allows only infrastructure nodes and deployed elements here, so every key names a drawn box.
             func keys(_ ref: String) -> [String] {
                 deployment.nodes.contains { $0.id == ref } ? ["n:\(ref)"] : instancesOf[ref] ?? []
             }
@@ -324,308 +433,18 @@ public struct C4Model: Decodable {
                                          name: "6 · Deployment · \(deployment.title)"),
                               boxes: boxes, arrows: arrows, boundaries: boundaries, parentFrame: "c4:context:\(system)"))
         }
-        for plan in plans where plan.boxes.count > 80 || plan.arrows.count > 150 {
-            throw DiagramError.invalid("View \"\(plan.view.name)\" (\(plan.view.frameID)) has \(plan.boxes.count) elements and \(plan.arrows.count) relationships; a view allows 80 and 150. Split \(plan.view.scope)'s children or remove relationships at that level.")
+        for plan in plans where plan.boxes.count > Limits.viewElements || plan.arrows.count > Limits.viewRelationships {
+            throw DiagramError.invalid("View \"\(plan.view.name)\" (\(plan.view.frameID)) has \(plan.boxes.count) elements and \(plan.arrows.count) relationships; a view allows \(Limits.viewElements) and \(Limits.viewRelationships). Split \(plan.view.scope)'s children or remove relationships at that level.")
         }
         return plans
     }
 
-    // MARK: Scene
-
-    /// Builds every view as a frame. `source` is the model JSON, stored on the first frame so it can be read back.
-    public func build(editorURL: URL, source: Any? = nil) throws -> (scene: Data, views: [View]) {
-        let plans = try plan()
-        let details = Dictionary(plans.filter { ["container", "component", "code"].contains($0.view.level) }.map { plan in
-            (plan.view.scope, plan.view.frameID)
-        }, uniquingKeysWith: { first, _ in first })
-        // An element links to the most detailed view of itself: its children, or for a system its context view.
-        var targets = details
-        for plan in plans where plan.view.level == "context" && targets[plan.view.scope] == nil { targets[plan.view.scope] = plan.view.frameID }
-        var sceneElements: [[String: Any]] = []
-        var y: CGFloat = 0
-        for (index, plan) in plans.enumerated() {
-            var items = try draw(plan)
-            let box = items.compactMap(SceneRenderer.bounds(of:)).reduce(CGRect.null) { $0.union($1) }
-            let header: CGFloat = plan.parentFrame == nil ? 64 : 94
-            let frameBox = CGRect(x: 0, y: y, width: max(box.width + 96, CGFloat(plan.view.name.count) * 17 + 96),
-                                  height: box.height + 96 + header)
-            let dx = frameBox.minX + 48 - box.minX, dy = frameBox.minY + 48 + header - box.minY
-            let entities = Dictionary(plan.boxes.map { ($0.key, $0.entity) }, uniquingKeysWith: { a, _ in a })
-            let prefix = plan.view.frameID + ":node:"
-            for i in items.indices {
-                items[i]["x"] = (items[i]["x"] as! CGFloat) + dx
-                items[i]["y"] = (items[i]["y"] as! CGFloat) + dy
-                items[i]["frameId"] = plan.view.frameID
-                guard let id = items[i]["id"] as? String, id.hasPrefix(prefix),
-                      let entity = entities[String(id.dropFirst(prefix.count))] ?? nil else { continue }
-                items[i]["customData"] = ["c4Element": entity]
-                if let target = targets[entity], target != plan.view.frameID {
-                    items[i]["customData"] = ["c4Element": entity, "c4Target": target]
-                    items[i]["link"] = editorURL.appending(queryItems: [URLQueryItem(name: "element", value: target)]).absoluteString
-                }
-            }
-            var heading = DiagramBuilder.text(plan.view.name, CGRect(x: 24, y: y + 18, width: CGFloat(plan.view.name.count) * 17, height: 35), size: 28)
-            heading["textAlign"] = "left"
-            heading["frameId"] = plan.view.frameID
-            items.append(heading)
-            if let parent = plan.parentFrame {
-                var back = DiagramBuilder.text("↑ Parent view", CGRect(x: 24, y: y + 60, width: 146, height: 25), size: 16)
-                back["frameId"] = plan.view.frameID
-                back["customData"] = ["c4Target": parent]
-                back["link"] = editorURL.appending(queryItems: [.init(name: "element", value: parent)]).absoluteString
-                items.append(back)
-            }
-            var frame = DiagramBuilder.base("frame", frameBox, id: plan.view.frameID)
-            frame["name"] = plan.view.name
-            var data: [String: Any] = ["c4Level": plan.view.level, "c4Scope": plan.view.scope]
-            if index == 0, let source { data["c4Model"] = source }
-            frame["customData"] = data
-            sceneElements.append(contentsOf: items)
-            sceneElements.append(frame)
-            y = frameBox.maxY + 160
-            guard sceneElements.count <= 20_000 else { throw DiagramError.tooLarge }
-        }
-        return (try DiagramBuilder.sceneData(sceneElements), plans.map(\.view))
-    }
-
-    static func color(_ role: Role) -> String {
-        switch role {
-        case .person: "#fff3bf"
-        case .inScope: "#d0ebff"
-        case .outside: "#e9ecef"
-        case .infrastructure: "#f8f9fa"
-        }
-    }
-
-    static func typeLine(_ box: Box) -> String {
-        let kind = box.external ? "External " + box.kind : box.kind
-        let base = "[" + kind + (box.technology.map { ": " + $0 } ?? "") + "]"
-        return box.tags.isEmpty ? base : base + " «" + box.tags.joined(separator: ", ") + "»"
-    }
-
-    static func caption(_ arrow: Arrow) -> String {
-        arrow.label + (arrow.technology.map { "\n[" + $0 + "]" } ?? "")
-    }
-
-    private func draw(_ plan: Plan) throws -> [[String: Any]] {
-        let ids = Dictionary(plan.boxes.enumerated().map { ($1.key, "n\($0)") }, uniquingKeysWith: { a, _ in a })
-        let nodes: [DiagramBuilder.Node] = plan.boxes.map { box in
-            let label: String
-            if let members = box.members, !members.isEmpty {
-                label = ([box.name, box.technology.map { "«" + $0 + "»" } ?? "«" + box.kind.lowercased() + "»", "──────────"] + members).joined(separator: "\n")
-            } else {
-                label = [box.name, Self.typeLine(box), box.description].filter { !$0.isEmpty }.joined(separator: "\n")
-            }
-            return DiagramBuilder.Node(id: ids[box.key]!, label: label, shape: box.shape, x: nil, y: nil, color: Self.color(box.role),
-                                       decoration: box.cylinder ? "cylinder" : nil,
-                                       textAlign: box.members?.isEmpty == false ? "left" : nil,
-                                       strokeStyle: box.indirect ? "dashed" : nil)
-        }
-        let edges: [DiagramBuilder.Edge] = plan.arrows.map { arrow in
-            var style = arrow.async ? "dashed" : "solid"
-            var start: String?, end: String? = "arrow"
-            switch arrow.uml {
-            case "implements": style = "dashed"; end = "triangle_outline"
-            case "extends": end = "triangle_outline"
-            case "composes": start = "diamond"; end = "none"
-            case "aggregates": start = "diamond_outline"; end = "none"
-            case "depends": style = "dashed"
-            default: break
-            }
-            return DiagramBuilder.Edge(from: ids[arrow.from]!, to: ids[arrow.to]!, label: Self.caption(arrow), color: nil, style: style,
-                                       startArrowhead: start, endArrowhead: end)
-        }
-        let builder = DiagramBuilder(title: plan.view.name, nodes: nodes, edges: edges)
-        let sizes = builder.sizes()
-        var boundaryFrames: [String: CGRect] = [:]
-        let positions: [CGPoint]
-        if plan.view.level == "deployment" {
-            (positions, boundaryFrames) = Self.nestedLayout(plan, sizes: sizes)
-        } else {
-            positions = Self.layout(nodes, sizes: sizes, arrows: edges)
-        }
-        let keyOf = Dictionary(ids.map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let captions = plan.boundaries.compactMap { boundaryFrames[$0.key] }.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: 60) }
-        var items = try builder.build(labelLimit: 2400, layout: { _ in positions }, reserved: captions) { plan.view.frameID + ":node:" + (keyOf[$0] ?? $0) }.elements
-        // Deployment boundaries go underneath everything else.
-        var under: [[String: Any]] = []
-        for boundary in plan.boundaries {
-            guard let frame = boundaryFrames[boundary.key] else { continue }
-            var rect = DiagramBuilder.base("rectangle", frame)
-            rect["strokeStyle"] = "dashed"
-            rect["strokeColor"] = "#495057"
-            rect["roundness"] = ["type": 3]
-            rect["customData"] = ["role": "boundary"]
-            let kind: String = "[Deployment node" + (boundary.technology.map { ": " + $0 } ?? "") + "]"
-            let characters: Int = max(boundary.name.count, kind.count)
-            let captionFrame = CGRect(x: frame.minX + 16, y: frame.minY + 10, width: CGFloat(characters) * 10, height: 46)
-            var caption = DiagramBuilder.text(boundary.name + "\n" + kind, captionFrame, size: 16)
-            caption["textAlign"] = "left"
-            under += [rect, caption]
-        }
-        items = under + items
-        items += Self.legend(for: plan, below: items.compactMap(SceneRenderer.bounds(of:)).reduce(CGRect.null) { $0.union($1) })
-        return items
-    }
-
-    /// A key listing the notation this view uses.
-    static func legend(for plan: Plan, below box: CGRect) -> [[String: Any]] {
-        var rows: [(String, (CGRect) -> [String: Any])] = []
-        func swatch(_ shape: String, _ color: String, dashed: Bool = false) -> (CGRect) -> [String: Any] {
-            { frame in
-                var e = DiagramBuilder.base(shape, frame)
-                e["backgroundColor"] = color
-                if dashed { e["strokeStyle"] = "dashed"; e["backgroundColor"] = "transparent" }
-                return e
-            }
-        }
-        func line(_ style: String, start: String? = nil, end: String? = "arrow") -> (CGRect) -> [String: Any] {
-            { frame in
-                var e = DiagramBuilder.base("arrow", CGRect(x: frame.minX, y: frame.midY, width: frame.width, height: 0))
-                e["points"] = [[0, 0], [frame.width, 0]]
-                e["strokeStyle"] = style
-                e["startArrowhead"] = start.map { $0 as Any } ?? NSNull()
-                e["endArrowhead"] = end.map { $0 as Any } ?? NSNull()
-                return e
-            }
-        }
-        let roles = Set(plan.boxes.map(\.role))
-        if roles.contains(.person) { rows.append(("Person", swatch("ellipse", color(.person)))) }
-        if roles.contains(.inScope) { rows.append((plan.view.level == "landscape" ? "Software system" : "In scope of this view", swatch("rectangle", color(.inScope)))) }
-        if roles.contains(.outside) { rows.append(("Outside this view's scope or external", swatch("rectangle", color(.outside)))) }
-        if plan.boxes.contains(where: \.indirect) {
-            rows.append(("Indirect: related through a neighbour", { frame in
-                var e = DiagramBuilder.base("rectangle", frame)
-                e["backgroundColor"] = color(.outside)
-                e["strokeStyle"] = "dashed"
-                return e
-            }))
-        }
-        if roles.contains(.infrastructure) { rows.append(("Infrastructure node", swatch("rectangle", color(.infrastructure)))) }
-        if !plan.boundaries.isEmpty { rows.append(("Deployment node", swatch("rectangle", "#ffffff", dashed: true))) }
-        if plan.boxes.contains(where: \.cylinder) { rows.append(("Data store (cylinder)", swatch("rectangle", color(.inScope)))) }
-        rows.append(("Relationship: label [technology]" + (plan.view.level == "dynamic" ? ", numbered in order" : ""), line("solid")))
-        if plan.arrows.contains(where: { $0.async && $0.uml == nil }) { rows.append(("Asynchronous", line("dashed"))) }
-        for (kind, text) in [("implements", "Implements (UML realization)"), ("extends", "Extends (UML generalization)"),
-                             ("composes", "Composes (UML composition)"), ("aggregates", "Aggregates (UML aggregation)"),
-                             ("depends", "Depends on (UML dependency)")] where plan.arrows.contains(where: { $0.uml == kind }) {
-            switch kind {
-            case "implements": rows.append((text, line("dashed", end: "triangle_outline")))
-            case "extends": rows.append((text, line("solid", end: "triangle_outline")))
-            case "composes": rows.append((text, line("solid", start: "diamond", end: nil)))
-            case "aggregates": rows.append((text, line("solid", start: "diamond_outline", end: nil)))
-            default: rows.append((text, line("dashed")))
-            }
-        }
-        let origin = CGPoint(x: box.minX, y: box.maxY + 60)
-        let width: CGFloat = 470, rowHeight: CGFloat = 34
-        var items: [[String: Any]] = []
-        var container = DiagramBuilder.base("rectangle", CGRect(x: origin.x, y: origin.y, width: width, height: 52 + CGFloat(rows.count) * rowHeight))
-        container["backgroundColor"] = "#ffffff"
-        container["strokeColor"] = "#868e96"
-        container["customData"] = ["role": "legend"]
-        items.append(container)
-        var heading = DiagramBuilder.text("Key", CGRect(x: origin.x + 16, y: origin.y + 10, width: 40, height: 25), size: 20)
-        heading["textAlign"] = "left"
-        items.append(heading)
-        for (i, row) in rows.enumerated() {
-            let top = origin.y + 44 + CGFloat(i) * rowHeight
-            items.append(row.1(CGRect(x: origin.x + 16, y: top, width: 48, height: 24)))
-            var text = DiagramBuilder.text(row.0, CGRect(x: origin.x + 80, y: top + 2, width: CGFloat(row.0.count) * 10, height: 20), size: 16)
-            text["textAlign"] = "left"
-            items.append(text)
-        }
-        return items
-    }
-
-    // Rank sources before their targets. Break cycles in input order and keep independent peers in the same column.
-    private static func layout(_ nodes: [DiagramBuilder.Node], sizes: [CGSize], arrows: [DiagramBuilder.Edge]) -> [CGPoint] {
-        let incoming = Dictionary(grouping: arrows, by: \.to)
-        let outgoing = Dictionary(grouping: arrows, by: \.from)
-        var remaining = nodes.map(\.id)
-        var ranks: [String: Int] = [:]
-        while !remaining.isEmpty {
-            let next = remaining.firstIndex { id in (incoming[id] ?? []).allSatisfy { ranks[$0.from] != nil } } ?? 0
-            let id = remaining.remove(at: next)
-            ranks[id] = (incoming[id] ?? []).compactMap { ranks[$0.from] }.max().map { $0 + 1 } ?? 0
-        }
-        // Order each column by the average row of its neighbours in earlier columns, which removes most crossings.
-        var row: [String: Double] = [:]
-        var columns: [[Int]] = []
-        for rank in 0...(ranks.values.max() ?? 0) {
-            let members = nodes.indices.filter { ranks[nodes[$0].id] == rank }
-            let keyed = members.enumerated().map { offset, i -> (Int, Double) in
-                let id = nodes[i].id
-                let linked = ((incoming[id] ?? []).map(\.from) + (outgoing[id] ?? []).map(\.to)).compactMap { row[$0] }
-                return (i, linked.isEmpty ? Double(offset) : linked.reduce(0, +) / Double(linked.count))
-            }
-            let ordered = rank == 0 ? members : keyed.sorted { $0.1 < $1.1 }.map(\.0)
-            for (position, i) in ordered.enumerated() { row[nodes[i].id] = Double(position) }
-            columns.append(ordered)
-        }
-        var positions = Array(repeating: CGPoint.zero, count: nodes.count)
-        var x: CGFloat = 0
-        for indices in columns {
-            var y: CGFloat = 0, right = x
-            for i in indices {
-                positions[i] = CGPoint(x: x, y: y)
-                let longest = (outgoing[nodes[i].id] ?? []).compactMap { edge in
-                    edge.label.map { DiagramBuilder.wrap($0, column: DiagramBuilder.edgeWrapColumn).map(\.count).max() ?? 0 }
-                }.max() ?? 0
-                right = max(right, x + sizes[i].width + max(140, CGFloat(longest) * 10 + 80))
-                y += sizes[i].height + 140
-            }
-            x = right
-        }
-        return positions
-    }
-
-    /// Lays deployment nodes out as nested boxes: each node holds its instances and child nodes in rows of three.
-    private static func nestedLayout(_ plan: Plan, sizes: [CGSize]) -> ([CGPoint], [String: CGRect]) {
-        let index = Dictionary(plan.boxes.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let pad: CGFloat = 40, header: CGFloat = 72, gapX: CGFloat = 220, gapY: CGFloat = 150, perRow = 3
-        func items(in parent: String?) -> [String] {
-            plan.boxes.filter { $0.parentBoundary == parent }.map(\.key) + plan.boundaries.filter { $0.parent == parent }.map(\.key)
-        }
-        var measured: [String: CGSize] = [:]
-        func size(_ key: String) -> CGSize {
-            if let i = index[key] { return sizes[i] }
-            if let known = measured[key] { return known }
-            let rows = stride(from: 0, to: items(in: key).count, by: perRow).map { Array(items(in: key)[$0..<min($0 + perRow, items(in: key).count)]) }
-            let width = rows.map { row in row.map { size($0).width }.reduce(0, +) + CGFloat(row.count - 1) * gapX }.max() ?? 200
-            let height = rows.map { row in row.map { size($0).height }.max() ?? 0 }.reduce(0, +) + CGFloat(max(rows.count - 1, 0)) * gapY
-            let result = CGSize(width: max(width, 260) + pad * 2, height: height + header + pad)
-            measured[key] = result
-            return result
-        }
-        var positions = Array(repeating: CGPoint.zero, count: plan.boxes.count)
-        var frames: [String: CGRect] = [:]
-        func place(_ keys: [String], at origin: CGPoint) {
-            var y = origin.y
-            for start in stride(from: 0, to: keys.count, by: perRow) {
-                let row = Array(keys[start..<min(start + perRow, keys.count)])
-                var x = origin.x
-                let height = row.map { size($0).height }.max() ?? 0
-                for key in row {
-                    let s = size(key)
-                    if let i = index[key] {
-                        positions[i] = CGPoint(x: x, y: y + (height - s.height) / 2)
-                    } else {
-                        frames[key] = CGRect(x: x, y: y, width: s.width, height: s.height)
-                        place(items(in: key), at: CGPoint(x: x + pad, y: y + header))
-                    }
-                    x += s.width + gapX
-                }
-                y += height + gapY
-            }
-        }
-        place(items(in: nil), at: .zero)
-        return (positions, frames)
-    }
+    static func times(_ count: Int?) -> String { (count ?? 1) > 1 ? " ×\(count ?? 1)" : "" }
 
     func isAncestor(_ id: String, of subject: String, catalog: [String: Entity]) -> Bool {
         var parent = catalog[subject]?.parent
-        while let current = parent {
+        var seen = Set<String>()
+        while let current = parent, seen.insert(current).inserted {
             if current == id { return true }
             parent = catalog[current]?.parent
         }
@@ -635,28 +454,44 @@ public struct C4Model: Decodable {
     // MARK: Validation
 
     func validatedCatalog() throws -> [String: Entity] {
-        guard (1...250).contains(elements.count), (relationships?.count ?? 0) <= 500 else {
-            throw DiagramError.invalid("Use 1 to 250 C4 elements and up to 500 relationships.")
+        guard (1...Limits.elements).contains(elements.count), (relationships?.count ?? 0) <= Limits.relationships else {
+            throw DiagramError.invalid("Use 1 to \(Limits.elements) C4 elements and up to \(Limits.relationships) relationships.")
         }
         func valid(_ text: String, limit: Int) -> Bool {
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.count <= limit
         }
         func validID(_ id: String) -> Bool { id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil }
+        func check(_ properties: [String: String]?, _ owner: String) throws {
+            guard let properties else { return }
+            guard properties.count <= Limits.properties,
+                  properties.allSatisfy({ valid($0.key, limit: Limits.propertyKey) && $0.value.count <= Limits.propertyValue }) else {
+                throw DiagramError.invalid("\(owner) may have up to \(Limits.properties) properties with keys of at most \(Limits.propertyKey) characters and values of at most \(Limits.propertyValue).")
+            }
+        }
+        guard valid(title, limit: 100) else { throw DiagramError.invalid("title needs 1 to 100 characters.") }
         var catalog: [String: Entity] = [:]
         for e in elements {
             guard validID(e.id), catalog[e.id] == nil else { throw DiagramError.invalid("Invalid or duplicate C4 element ID: \(e.id).") }
-            guard valid(e.name, limit: 80), valid(e.description, limit: 240), e.technology.map({ valid($0, limit: 64) }) ?? true else {
-                throw DiagramError.invalid("Check name, description and technology lengths for \(e.id).")
+            guard valid(e.name, limit: Limits.name), valid(e.description, limit: Limits.description),
+                  e.technology.map({ valid($0, limit: Limits.technology) }) ?? true else {
+                throw DiagramError.invalid("\(e.id) needs a name of at most \(Limits.name) characters, a description of at most \(Limits.description) and a technology of at most \(Limits.technology).")
             }
             if let shape = e.shape, !["box", "person", "database"].contains(shape) {
                 throw DiagramError.invalid("\(e.id) shape \"\(shape)\" must be box, person or database.")
             }
-            guard (e.tags ?? []).count <= 5, (e.tags ?? []).allSatisfy({ valid($0, limit: 32) }) else {
-                throw DiagramError.invalid("\(e.id) may have up to 5 tags of at most 32 characters.")
+            guard (e.tags ?? []).count <= Limits.tags, (e.tags ?? []).allSatisfy({ valid($0, limit: Limits.tag) && !$0.contains(",") }) else {
+                throw DiagramError.invalid("\(e.id) may have up to \(Limits.tags) tags of at most \(Limits.tag) characters, without commas.")
             }
-            guard (e.members ?? []).count <= 24, (e.members ?? []).allSatisfy({ valid($0, limit: 90) }) else {
-                throw DiagramError.invalid("\(e.id) may list up to 24 members of at most 90 characters.")
+            guard (e.members ?? []).count <= Limits.members, (e.members ?? []).allSatisfy({ valid($0, limit: Limits.member) }) else {
+                throw DiagramError.invalid("\(e.id) may list up to \(Limits.members) members of at most \(Limits.member) characters.")
             }
+            guard e.owner.map({ valid($0, limit: Limits.owner) }) ?? true, e.group.map({ valid($0, limit: Limits.group) }) ?? true else {
+                throw DiagramError.invalid("\(e.id) owner may have at most \(Limits.owner) characters and group at most \(Limits.group).")
+            }
+            if let url = e.url, url.count > Limits.url || !(url.hasPrefix("https://") || url.hasPrefix("http://")) {
+                throw DiagramError.invalid("\(e.id) url must start with https:// or http:// and have at most \(Limits.url) characters.")
+            }
+            try check(e.properties, e.id)
             catalog[e.id] = e
         }
         guard catalog[system]?.kind == .system else { throw DiagramError.invalid("system must identify a software system in elements.") }
@@ -674,9 +509,8 @@ public struct C4Model: Decodable {
             guard endpoints(edge.from), endpoints(edge.to), edge.from != edge.to else {
                 throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)) needs two distinct existing endpoints.")
             }
-            guard valid(edge.label, limit: 100), edge.technology.map({ valid($0, limit: 64) }) ?? true,
-                  edge.label.count + (edge.technology.map { 3 + $0.count } ?? 0) <= DiagramBuilder.maximumEdgeLabelLength else {
-                throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)) needs a label, with at most 100 characters including its technology and separator.")
+            guard valid(edge.label, limit: Limits.label), edge.technology.map({ valid($0, limit: Limits.technology) }) ?? true else {
+                throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)) needs a label of at most \(Limits.label) characters and a technology of at most \(Limits.technology).")
             }
             if let interaction = edge.interaction, !["sync", "async"].contains(interaction) {
                 throw DiagramError.invalid("\(name) interaction \"\(interaction)\" must be sync or async.")
@@ -684,13 +518,14 @@ public struct C4Model: Decodable {
             if let uml = edge.uml, !Self.umlKinds.contains(uml) {
                 throw DiagramError.invalid("\(name) uml \"\(uml)\" must be one of \(Self.umlKinds.joined(separator: ", ")).")
             }
+            try check(edge.properties, name)
         }
-        var pairs: [Set<String>: Int] = [:]
+        // A relationship has a direction: A → B and B → A are two facts (a request and a callback) and are both drawn.
+        var pairs: [String: Int] = [:]
         for (i, edge) in (relationships ?? []).enumerated() {
             try check(edge, "Relationship \(i)") { catalog[$0] != nil }
-            // Two relationships between the same pair would be drawn on top of each other.
-            if let first = pairs.updateValue(i, forKey: [edge.from, edge.to]) {
-                throw DiagramError.invalid("Relationships \(first) and \(i) both connect \(edge.from) and \(edge.to). Combine them into one relationship, for example \"Reads and writes\".")
+            if let first = pairs.updateValue(i, forKey: edge.from + "\u{1}" + edge.to) {
+                throw DiagramError.invalid("Relationships \(first) and \(i) both go from \(edge.from) to \(edge.to). Combine them into one relationship, for example \"Reads and writes\".")
             }
         }
         var viewIDs = Set<String>()
@@ -701,23 +536,30 @@ public struct C4Model: Decodable {
             if let scope = view.scope, ![.system, .container].contains(catalog[scope]?.kind) {
                 throw DiagramError.invalid("Dynamic view \(view.id) scope \(scope) must be a system or container.")
             }
-            guard (1...150).contains(view.steps.count) else { throw DiagramError.invalid("Dynamic view \(view.id) needs 1 to 150 steps.") }
+            guard (1...Limits.viewRelationships).contains(view.steps.count) else {
+                throw DiagramError.invalid("Dynamic view \(view.id) needs 1 to \(Limits.viewRelationships) steps.")
+            }
             for (i, step) in view.steps.enumerated() {
-                try check(Relationship(from: step.from, to: step.to, label: "\(i + 1). " + step.label, technology: step.technology,
-                                       interaction: nil, uml: nil), "Dynamic view \(view.id) step \(i + 1)") { catalog[$0] != nil }
+                try check(Relationship(from: step.from, to: step.to, label: step.label, technology: step.technology,
+                                       interaction: nil, uml: nil, properties: nil), "Dynamic view \(view.id) step \(i + 1)") { catalog[$0] != nil }
             }
         }
         for deployment in deployments ?? [] {
             guard validID(deployment.id), viewIDs.insert("p:" + deployment.id).inserted, valid(deployment.title, limit: 80),
-                  (1...80).contains(deployment.nodes.count) else {
-                throw DiagramError.invalid("Deployment \(deployment.id) needs a unique ID, a title of at most 80 characters and 1 to 80 nodes.")
+                  (1...Limits.viewElements).contains(deployment.nodes.count) else {
+                throw DiagramError.invalid("Deployment \(deployment.id) needs a unique ID, a title of at most 80 characters and 1 to \(Limits.viewElements) nodes.")
             }
             var nodes: [String: DeploymentNode] = [:]
             for node in deployment.nodes {
-                guard validID(node.id), nodes[node.id] == nil, valid(node.name, limit: 80),
-                      node.technology.map({ valid($0, limit: 64) }) ?? true, node.description.map({ valid($0, limit: 240) }) ?? true else {
-                    throw DiagramError.invalid("Deployment \(deployment.id) node \(node.id) needs a unique ID, a name, and short technology and description.")
+                guard validID(node.id), nodes[node.id] == nil, valid(node.name, limit: Limits.name),
+                      node.technology.map({ valid($0, limit: Limits.technology) }) ?? true,
+                      node.description.map({ valid($0, limit: Limits.description) }) ?? true else {
+                    throw DiagramError.invalid("Deployment \(deployment.id) node \(node.id) needs a unique ID, a name, and a technology and description within the limits.")
                 }
+                if let count = node.count, !(1...Limits.instanceCount).contains(count) {
+                    throw DiagramError.invalid("Deployment \(deployment.id) node \(node.id) count must be 1 to \(Limits.instanceCount).")
+                }
+                try check(node.properties, "Deployment \(deployment.id) node \(node.id)")
                 nodes[node.id] = node
             }
             for node in deployment.nodes {
@@ -729,15 +571,65 @@ public struct C4Model: Decodable {
                         current = nodes[id]?.parent
                     }
                 }
-                for id in node.instances ?? [] where catalog[id] == nil || catalog[id]!.kind == .code {
+                for id in node.instances ?? [] where catalog[id] == nil || catalog[id]?.kind == .code {
                     throw DiagramError.invalid("Deployment \(deployment.id) node \(node.id) runs \(id), which is not a person, system, container or component.")
                 }
             }
             let deployed = Set(deployment.nodes.flatMap { $0.instances ?? [] })
             for (i, edge) in (deployment.relationships ?? []).enumerated() {
-                try check(edge, "Deployment \(deployment.id) relationship \(i)") { nodes[$0] != nil || deployed.contains($0) }
+                let name = "Deployment \(deployment.id) relationship \(i)"
+                // A node that holds instances or other nodes is drawn as a boundary, which an arrow cannot attach to.
+                for ref in [edge.from, edge.to] {
+                    if let node = nodes[ref], !Self.isInfrastructure(node, in: deployment) {
+                        let inside = (node.instances ?? []) + deployment.nodes.filter { $0.parent == ref }.map(\.id)
+                        throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)): \(ref) is a deployment node that holds \(inside.joined(separator: ", ")), so it is drawn as a boundary. Connect one of its instances or an infrastructure node (a node with no instances and no child nodes) instead.")
+                    }
+                    if nodes[ref] != nil && deployed.contains(ref) {
+                        throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)): \(ref) names both an infrastructure node and a deployed element. Rename the node.")
+                    }
+                    guard nodes[ref] != nil || deployed.contains(ref) else {
+                        throw DiagramError.invalid("\(name) (\(edge.from) → \(edge.to)): \(ref) is neither an infrastructure node nor an element deployed in \(deployment.id). Use an infrastructure node ID or the ID of an element listed in instances.")
+                    }
+                }
+                try check(edge, name) { _ in true }
             }
         }
+        try validateDocumentation()
         return catalog
+    }
+
+    private func validateDocumentation() throws {
+        func fits(_ text: String?, _ limit: Int) -> Bool { (text?.count ?? 0) <= limit }
+        guard fits(summary, Limits.summary) else { throw DiagramError.invalid("summary may have at most \(Limits.summary) characters.") }
+        guard (assumptions ?? []).count <= Limits.assumptions, (assumptions ?? []).allSatisfy({ !$0.isEmpty && fits($0, Limits.assumption) }) else {
+            throw DiagramError.invalid("Give up to \(Limits.assumptions) assumptions of 1 to \(Limits.assumption) characters.")
+        }
+        var ids = Set<String>()
+        guard (decisions ?? []).count <= Limits.decisions else { throw DiagramError.invalid("Give up to \(Limits.decisions) decisions.") }
+        for d in decisions ?? [] {
+            guard !d.id.isEmpty, d.id.count <= 64, ids.insert(d.id).inserted, !d.title.isEmpty, d.title.count <= 200,
+                  [d.context, d.decision, d.consequences, d.date].allSatisfy({ fits($0, Limits.decisionText) }) else {
+                throw DiagramError.invalid("Decision \(d.id) needs a unique ID, a title of at most 200 characters and texts of at most \(Limits.decisionText).")
+            }
+            if let status = d.status, !["proposed", "accepted", "superseded", "deprecated"].contains(status) {
+                throw DiagramError.invalid("Decision \(d.id) status must be proposed, accepted, superseded or deprecated.")
+            }
+        }
+        guard (risks ?? []).count <= Limits.risks else { throw DiagramError.invalid("Give up to \(Limits.risks) risks.") }
+        for r in risks ?? [] {
+            guard !r.title.isEmpty, r.title.count <= 200, fits(r.description, Limits.decisionText), fits(r.recommendation, Limits.decisionText) else {
+                throw DiagramError.invalid("Risk \"\(r.title.prefix(40))\" needs a title of at most 200 characters and texts of at most \(Limits.decisionText).")
+            }
+            if let severity = r.severity, !["low", "medium", "high"].contains(severity) {
+                throw DiagramError.invalid("Risk \"\(r.title.prefix(40))\" severity must be low, medium or high.")
+            }
+        }
+        guard (notes ?? []).count <= Limits.notes else { throw DiagramError.invalid("Give up to \(Limits.notes) notes.") }
+        var titles = Set<String>()
+        for n in notes ?? [] {
+            guard !n.title.isEmpty, n.title.count <= 200, titles.insert(n.title).inserted, fits(n.body, Limits.noteBody) else {
+                throw DiagramError.invalid("Note \"\(n.title.prefix(40))\" needs a unique title of at most 200 characters and a body of at most \(Limits.noteBody).")
+            }
+        }
     }
 }

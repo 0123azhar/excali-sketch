@@ -100,7 +100,18 @@ public enum SceneLint {
                 names[shape.id] = names[sibling.id]
             }
         }
+        // A C4 arrow is named by the relationship it draws rather than by the first line of its caption.
+        for e in live where e["type"] as? String == "arrow" {
+            if let id = e["id"] as? String, let relationship = (e["customData"] as? [String: Any])?["c4Relationship"] as? String {
+                names[id] = "relationship " + relationship
+            }
+        }
         func name(_ id: String) -> String { "\"\(names[id] ?? id)\"" }
+        /// " in frame …" for an element inside a named frame, so a warning can be traced in a scene with many views.
+        func place(_ id: String) -> String {
+            guard let frame = byID[id]?["frameId"] as? String, let title = byID[frame]?["name"] as? String else { return "" }
+            return " in frame \"\(title)\""
+        }
         func related(_ a: Set<String>, _ b: Set<String>) -> Bool { !a.isDisjoint(with: b) }
         var found: [String] = []
         var labels: [(id: String, arrow: String, frame: CGRect)] = []
@@ -119,18 +130,18 @@ public enum SceneLint {
             let segments = zip(points, points.dropFirst()).map { ($0, $1) }
             for shape in leaves where !ends.contains(shape.id) && !related(shape.groups, endGroups) {
                 guard segments.contains(where: { ArrowRouter.intersects($0.0, $0.1, shape.frame.insetBy(dx: 4, dy: 4)) }) else { continue }
-                found.append("Arrow \(names[id].map { "\"\($0)\"" } ?? "\"\(id)\"") from \(name(ends[0])) to \(name(ends[1])) passes through \(name(shape.id)); "
+                found.append("Arrow \(names[id].map { "\"\($0)\"" } ?? "\"\(id)\"") from \(name(ends[0])) to \(name(ends[1])) passes through \(name(shape.id))\(place(id)); "
                              + "move that shape or bend the arrow around it.")
             }
         }
         for (i, label) in labels.enumerated() {
             for other in labels[..<i] where other.frame.intersects(label.frame) {
-                found.append("Arrow labels \(name(other.arrow)) and \(name(label.arrow)) overlap; move a node or bend one arrow.")
+                found.append("Arrow labels \(name(other.arrow)) and \(name(label.arrow)) overlap\(place(label.arrow)); move a node or bend one arrow.")
             }
             let ends = [byID[label.arrow]?["startBinding"], byID[label.arrow]?["endBinding"]]
                 .compactMap { ($0 as? [String: Any])?["elementId"] as? String }
             for shape in leaves where shape.frame.insetBy(dx: 2, dy: 2).intersects(label.frame) {
-                found.append("Arrow label \(name(label.arrow)) overlaps \(ends.contains(shape.id) ? "its own end " : "")shape \(name(shape.id)); "
+                found.append("Arrow label \(name(label.arrow)) overlaps \(ends.contains(shape.id) ? "its own end " : "")shape \(name(shape.id))\(place(label.arrow)); "
                              + "leave more room between the nodes.")
             }
         }
@@ -140,12 +151,12 @@ public enum SceneLint {
             for text in captions {
                 guard let frame = SceneRenderer.bounds(of: text), frame.intersects(label.frame) else { continue }
                 let words = String(((text["text"] as? String) ?? "").components(separatedBy: "\n").first?.prefix(48) ?? "")
-                found.append("Arrow label \(name(label.arrow)) overlaps the text \"\(words)\"; move the text or a node.")
+                found.append("Arrow label \(name(label.arrow)) overlaps the text \"\(words)\"\(place(label.arrow)); move the text or a node.")
             }
         }
         for (i, shape) in leaves.enumerated() {
             for other in leaves[..<i] where !related(shape.groups, other.groups) && other.frame.insetBy(dx: 1, dy: 1).intersects(shape.frame) {
-                found.append("Shapes \(name(other.id)) and \(name(shape.id)) overlap; move one of them.")
+                found.append("Shapes \(name(other.id)) and \(name(shape.id)) overlap\(place(shape.id)); move one of them.")
             }
         }
         return found

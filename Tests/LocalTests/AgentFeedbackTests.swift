@@ -160,8 +160,8 @@ struct AgentFeedbackTests {
         #expect((stored["elements"] as? [Any])?.count == model["elements"]?.arrayValue?.count && stored["path"] == nil)
         let dsl = await call(tools, "get_c4_model", ["id": .string(id), "format": "structurizr"])
         let text = try #require(dsl.json["text"] as? String)
-        for fragment in ["workspace \"From file\"", "studio = softwareSystem", "lib = softwareSystem", "containerInstance runner",
-                         "deploymentEnvironment \"Owner Mac\"", "dynamic runner", "systemLandscape", "\"Async\"", "shape Cylinder"] {
+        for fragment in ["workspace \"From file\"", "studio = softwareSystem", "lib = softwareSystem", "= containerInstance runner",
+                         "deploymentEnvironment \"Owner Mac\"", "dynamic studio", "scope widened from runner", "systemLandscape", "\"Async\"", "shape Cylinder"] {
             #expect(text.contains(fragment), "DSL lacks \(fragment)")
         }
         #expect(text.filter { $0 == "{" }.count == text.filter { $0 == "}" }.count)

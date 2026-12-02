@@ -6,8 +6,11 @@ import MCP
 /// Builds the MCP server. Every build serves the same tools; file paths work only inside folders the user shared in the app.
 public func makeDiagramMCPServer(workspace: Workspace, port: Int? = nil, editorVersion: String? = nil) async -> Server {
     let service = Server(name: "excalidraw-local", version: Workspace.version,
-        instructions: "Create editable diagrams in the local Excalidraw library. Use create_c4_model for a C4 model: linked landscape, context, container, component, code, dynamic and deployment frames with a key on each, from one catalog that may hold several software systems. get_c4_model returns that model as JSON, Structurizr DSL, C4-PlantUML or Mermaid. Use create_diagram for shapes and arrows (place nodes by row and column to avoid overlaps) or save_scene for complete Excalidraw JSON. Pass dryRun to check sizes, views and warnings without saving. Arrows are routed around shapes; render_diagram and every save report warnings such as arrows crossing shapes or overlapping labels, so fix them and save again. To replace or delete a scene, get its current revision first. Open the returned editorURL when the macOS server is running."
-            + " To read an existing drawing, call describe_diagram with a diagram ID or a .excalidraw path instead of reading raw JSON. For large inputs, write the arguments to a .json file and pass its path to create_diagram or create_c4_model; for a large scene, write a .excalidraw file and use import_file. export_diagram and get_c4_model write files, creating missing folders. File paths work only inside folders the user shared in the app.",
+        instructions: "Create editable diagrams in the local Excalidraw library. Each diagram is self-contained: a C4 model lives inside its diagram, so no files are needed to build, change or document it."
+            + " Use create_c4_model for a C4 model: an index frame, linked landscape, context, container, component, code, dynamic and deployment frames with a key on each, and a notes frame with the summary, assumptions, decisions (ADRs), risks and notes you include. Elements may carry owner, url, group and properties (port, auth, data owned, scaling)."
+            + " Build a large model in parts: create it with some elements, then add or change the rest with update_c4_model (upsert, remove, set) — never write a .json file for it. get_c4_model returns the model as json, structurizr, plantuml, mermaid or document: one Markdown file with every view, catalog, decision, risk and note plus the Structurizr DSL and PlantUML. If a repository needs a copy, write only that one document with path."
+            + " Use create_diagram for shapes and arrows (place nodes by row and column to avoid overlaps) or save_scene for complete Excalidraw JSON. Pass dryRun to check sizes, views and warnings without saving. Arrows are routed around shapes; warnings name the relationship and frame they concern. To replace or delete a scene, get its current revision first. Open the returned editorURL when the macOS app is running."
+            + " To read an existing drawing, call describe_diagram with a diagram ID or a .excalidraw path instead of reading raw JSON. import_file, export_diagram, describe_diagram, get_c4_model and path arguments use files only inside folders the user shared in the app.",
         capabilities: .init(tools: .init()))
     let tools = DiagramTools(workspace: workspace, port: port, editorVersion: editorVersion)
     await service.withMethodHandler(ListTools.self) { _ in .init(tools: DiagramTools.definitions) }
@@ -61,45 +64,34 @@ struct DiagramTools: Sendable {
                     ], required: ["from", "to"])
                 ]
              ], required: []), readOnly: false),
-        tool("create_c4_model", "Create an editable C4 model. List people and software systems at top level and nest container → component → code under any system with parent IDs; system is the primary system. Every system with children gets context, container, component and code frames; a landscape frame is added when landscape is true or a relationship joins two people or systems. dynamicViews draw numbered steps; deployments draw nested deployment nodes with element instances, infrastructure nodes and the model relationships between instances. Every frame has a title and a key. Relationships may be async (dashed) and code relationships may use UML kinds; code elements may list UML members. Author each relationship once per level where it is true. Returns view names, frame IDs and zoomed editor URLs; dryRun checks everything without saving; path reads the arguments from a .json file. Include id and revision to rebuild an existing model. Read it back with get_c4_model.", schema: object([
+        tool("create_c4_model", "Create an editable, self-contained C4 model. List people and software systems at top level and nest container → component → code under any system with parent IDs; system is the primary system. Every system with children gets context, container, component and code frames; container and component views draw the system or container boundary, and siblings sharing a group sit in a named boundary. A landscape frame is added when landscape is true or a relationship joins two people or systems. dynamicViews draw numbered steps; deployments draw nested deployment nodes (count for replicas) with element instances and infrastructure nodes. An index frame links every view, and summary, assumptions, decisions, risks and notes appear in a notes frame and in get_c4_model's document. Relationships have a direction, so A → B and B → A may both exist; author each relationship once per level where it is true. Returns view names, frame IDs and zoomed editor URLs; dryRun checks everything without saving. For a large model, start here with part of it and add the rest with update_c4_model. Include id and revision to rebuild an existing model.", schema: object(c4ModelProperties.merging([
             "title": title, "id": id, "revision": revision, "system": c4ID, "dryRun": dryRun, "path": argumentsPath,
-            "landscape": ["type": "boolean", "description": "Always add a system landscape frame."],
-            "contextDepth": ["type": "integer", "enum": [1, 2], "default": 2,
-                             "description": "2 also shows, dashed, what a neighbour without its own context view relates to (such as agent CLIs → model APIs); 1 shows direct neighbours only."],
-            "elements": ["type": "array", "minItems": 1, "maxItems": 250, "items": object([
-                "id": c4ID, "kind": ["enum": ["person", "system", "container", "component", "code"]],
-                "parent": c4ID, "name": ["type": "string", "minLength": 1, "maxLength": 80],
-                "description": ["type": "string", "minLength": 1, "maxLength": 240],
-                "technology": ["type": "string", "minLength": 1, "maxLength": 64],
-                "external": ["type": "boolean", "description": "Owned by someone else; grey in every view."],
-                "shape": ["enum": ["box", "person", "database"]],
-                "tags": ["type": "array", "maxItems": 5, "items": ["type": "string", "minLength": 1, "maxLength": 32]],
-                "members": ["type": "array", "maxItems": 24, "items": ["type": "string", "minLength": 1, "maxLength": 90],
-                            "description": "Code level: UML attributes and methods."]
-            ], required: ["id", "kind", "name", "description"])],
-            "relationships": ["type": "array", "maxItems": 500, "items": relationship],
-            "dynamicViews": ["type": "array", "maxItems": 20, "items": object([
-                "id": c4ID, "title": ["type": "string", "minLength": 1, "maxLength": 80], "scope": c4ID,
-                "steps": ["type": "array", "minItems": 1, "maxItems": 150, "items": object([
-                    "from": c4ID, "to": c4ID, "label": ["type": "string", "minLength": 1, "maxLength": 90],
-                    "technology": ["type": "string", "minLength": 1, "maxLength": 64]
-                ], required: ["from", "to", "label"])]
-            ], required: ["id", "title", "steps"])],
-            "deployments": ["type": "array", "maxItems": 10, "items": object([
-                "id": c4ID, "title": ["type": "string", "minLength": 1, "maxLength": 80],
-                "nodes": ["type": "array", "minItems": 1, "maxItems": 80, "items": object([
-                    "id": c4ID, "name": ["type": "string", "minLength": 1, "maxLength": 80], "parent": c4ID,
-                    "technology": ["type": "string", "minLength": 1, "maxLength": 64],
-                    "description": ["type": "string", "minLength": 1, "maxLength": 240],
-                    "instances": ["type": "array", "items": c4ID, "description": "Element IDs running here. Leave empty for an infrastructure node."]
-                ], required: ["id", "name"])],
-                "relationships": ["type": "array", "maxItems": 150, "items": relationship]
-            ], required: ["id", "title", "nodes"])]
-        ], required: []), readOnly: false, replaces: true),
-        tool("get_c4_model", "Read back the C4 model a create_c4_model diagram was built from, as json (the arguments, ready to edit and resend), structurizr (DSL workspace), plantuml (C4-PlantUML, one diagram per view) or mermaid (Markdown with one block per view). Set path to write the result to a file in a shared folder instead of returning it.",
+            "elements": ["type": "array", "minItems": 1, "maxItems": .int(C4Model.Limits.elements), "items": c4Element(required: ["id", "kind", "name", "description"])],
+            "relationships": ["type": "array", "maxItems": .int(C4Model.Limits.relationships), "items": c4Relationship(required: ["from", "to", "label"])]
+        ]) { a, _ in a }, required: []), readOnly: false, replaces: true),
+        tool("update_c4_model", "Change a C4 model made by create_c4_model and redraw it, without resending or writing the whole model. set replaces top-level fields (title, system, landscape, contextDepth, summary). upsert merges items by key: elements by id and relationships by from and to (given fields replace, null removes a field), decisions by id, risks and notes by title, assumptions by text; dynamicViews and deployments by id are replaced whole. remove deletes elements by id (with their descendants and every relationship, step and instance that refers to them), relationships by from and to, and the other lists by their key. Returns what changed, the new revision and views; dryRun checks without saving. revision is optional and, when given, must be current.", schema: object([
+            "id": id, "revision": revision, "dryRun": dryRun,
+            "set": object(["title": title, "system": c4ID, "landscape": ["type": "boolean"], "contextDepth": ["type": "integer", "enum": [1, 2]],
+                           "summary": ["type": ["string", "null"], "maxLength": .int(C4Model.Limits.summary)]]),
+            "upsert": object([
+                "elements": ["type": "array", "maxItems": .int(C4Model.Limits.elements), "items": c4Element(required: ["id"], nullable: true)],
+                "relationships": ["type": "array", "maxItems": .int(C4Model.Limits.relationships), "items": c4Relationship(required: ["from", "to"], nullable: true)],
+                "dynamicViews": c4ModelProperties["dynamicViews"]!, "deployments": c4ModelProperties["deployments"]!,
+                "decisions": c4ModelProperties["decisions"]!, "risks": c4ModelProperties["risks"]!, "notes": c4ModelProperties["notes"]!,
+                "assumptions": c4ModelProperties["assumptions"]!
+            ]),
+            "remove": object([
+                "elements": ["type": "array", "items": c4ID], "dynamicViews": ["type": "array", "items": c4ID],
+                "deployments": ["type": "array", "items": c4ID], "decisions": ["type": "array", "items": ["type": "string"]],
+                "risks": ["type": "array", "items": ["type": "string"]], "notes": ["type": "array", "items": ["type": "string"]],
+                "assumptions": ["type": "array", "items": ["type": "string"]],
+                "relationships": ["type": "array", "items": object(["from": c4ID, "to": c4ID], required: ["from", "to"])]
+            ])
+        ], required: ["id"]), readOnly: false, replaces: true),
+        tool("get_c4_model", "Read back the C4 model stored in a create_c4_model diagram as json (ready to edit and resend), structurizr (DSL workspace: groups, properties, code elements as component properties, dynamic views valid for their scope, deployment relationships), plantuml (C4-PlantUML, one diagram per view, each with a legend), mermaid (Markdown, one block and key per view) or document (one Markdown file with the summary, every view, the element, relationship, dynamic and deployment catalogs, assumptions, decisions, risks, notes, and the DSL and PlantUML as appendices). Without path the text is returned; set path only when a repository must hold a copy.",
              schema: object([
-                "id": id, "format": ["type": "string", "enum": ["json", "structurizr", "plantuml", "mermaid"], "default": "json"],
-                "path": ["type": "string", "minLength": 1, "description": "Optional absolute output path (.json, .dsl, .puml, .md or .mmd); missing folders are created."],
+                "id": id, "format": ["type": "string", "enum": .array(C4Model.ExportFormat.allCases.map { .string($0.rawValue) }), "default": "json"],
+                "path": ["type": "string", "minLength": 1, "description": "Optional absolute output path (.json, .dsl, .puml, .md or .mmd) in a shared folder; missing folders are created."],
                 "overwrite": ["type": "boolean", "default": false]
              ], required: ["id"]), readOnly: true),
         tool("describe_diagram", "List a diagram's content as structured data: frames, shapes with labels and bounds, free text, and arrows with the labels of the shapes they connect. Give id for a saved diagram or path for a .excalidraw file in a shared folder; frameId limits the list to one frame.",
@@ -148,15 +140,83 @@ struct DiagramTools: Sendable {
 
     private static var c4ID: Value { ["type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"] }
     private static var dryRun: Value { ["type": "boolean", "default": false, "description": "Validate and lay out without saving; returns views or node frames and warnings."] }
-    private static var argumentsPath: Value { ["type": "string", "minLength": 1, "description": "Absolute path to a .json file in a shared folder holding these arguments; inline arguments override it."] }
+    private static var argumentsPath: Value { ["type": "string", "minLength": 1, "description": "Optional: absolute path to a .json file in a shared folder holding these arguments; inline arguments override it. Not needed: pass arguments inline, and for a C4 model add parts with update_c4_model."] }
     private static var arrowhead: Value { ["type": "string", "enum": .array(DiagramBuilder.arrowheads.map(Value.string))] }
-    private static var relationship: Value {
+    private static var c4Properties: Value {
+        ["type": "object", "maxProperties": .int(C4Model.Limits.properties),
+         "additionalProperties": ["type": "string", "maxLength": .int(C4Model.Limits.propertyValue)],
+         "description": "Further facts as text, such as port, protocol, auth, data owned, scaling or frequency."]
+    }
+    private static func text(_ limit: Int, nullable: Bool = false) -> Value {
+        ["type": nullable ? ["string", "null"] : "string", "minLength": 1, "maxLength": .int(limit)]
+    }
+    private static func c4Element(required: [String], nullable: Bool = false) -> Value {
         object([
-            "from": c4ID, "to": c4ID, "label": ["type": "string", "minLength": 1, "maxLength": 100],
-            "technology": ["type": "string", "minLength": 1, "maxLength": 64],
-            "interaction": ["enum": ["sync", "async"]],
-            "uml": ["enum": ["uses", "depends", "implements", "extends", "composes", "aggregates"]]
-        ], required: ["from", "to", "label"])
+            "id": c4ID, "kind": ["enum": ["person", "system", "container", "component", "code"]],
+            "parent": nullable ? ["type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,64}$"] : c4ID,
+            "name": text(C4Model.Limits.name), "description": text(C4Model.Limits.description),
+            "technology": text(C4Model.Limits.technology, nullable: nullable),
+            "external": ["type": nullable ? ["boolean", "null"] : "boolean", "description": "Owned by someone else; grey in every view."],
+            "shape": ["enum": nullable ? ["box", "person", "database", .null] : ["box", "person", "database"]],
+            "tags": ["type": nullable ? ["array", "null"] : "array", "maxItems": .int(C4Model.Limits.tags), "items": text(C4Model.Limits.tag)],
+            "members": ["type": nullable ? ["array", "null"] : "array", "maxItems": .int(C4Model.Limits.members), "items": text(C4Model.Limits.member),
+                        "description": "Code level: UML attributes and methods."],
+            "owner": text(C4Model.Limits.owner, nullable: nullable),
+            "url": ["type": nullable ? ["string", "null"] : "string", "maxLength": .int(C4Model.Limits.url), "pattern": "^https?://"],
+            "group": ["type": nullable ? ["string", "null"] : "string", "minLength": 1, "maxLength": .int(C4Model.Limits.group),
+                      "description": "Siblings with the same group are drawn in one named, dashed boundary and exported as a Structurizr group."],
+            "properties": c4Properties
+        ], required: required)
+    }
+    private static func c4Relationship(required: [String], nullable: Bool = false) -> Value {
+        object([
+            "from": c4ID, "to": c4ID, "label": text(C4Model.Limits.label),
+            "technology": text(C4Model.Limits.technology, nullable: nullable),
+            "interaction": ["enum": nullable ? ["sync", "async", .null] : ["sync", "async"]],
+            "uml": ["enum": nullable ? ["uses", "depends", "implements", "extends", "composes", "aggregates", .null] : ["uses", "depends", "implements", "extends", "composes", "aggregates"]],
+            "properties": c4Properties
+        ], required: required)
+    }
+    /// Model fields shared by create_c4_model and update_c4_model.
+    private static var c4ModelProperties: [String: Value] {
+        [
+            "landscape": ["type": "boolean", "description": "Always add a system landscape frame."],
+            "contextDepth": ["type": "integer", "enum": [1, 2], "default": 2,
+                             "description": "2 also shows, dashed, what a neighbour without its own context view relates to (such as agent CLIs → model APIs); 1 shows direct neighbours only."],
+            "dynamicViews": ["type": "array", "maxItems": 20, "items": object([
+                "id": c4ID, "title": text(80), "scope": c4ID,
+                "steps": ["type": "array", "minItems": 1, "maxItems": .int(C4Model.Limits.viewRelationships), "items": object([
+                    "from": c4ID, "to": c4ID, "label": text(C4Model.Limits.label), "technology": text(C4Model.Limits.technology)
+                ], required: ["from", "to", "label"])]
+            ], required: ["id", "title", "steps"])],
+            "deployments": ["type": "array", "maxItems": 10, "items": object([
+                "id": c4ID, "title": text(80),
+                "nodes": ["type": "array", "minItems": 1, "maxItems": .int(C4Model.Limits.viewElements), "items": object([
+                    "id": c4ID, "name": text(C4Model.Limits.name), "parent": c4ID,
+                    "technology": text(C4Model.Limits.technology), "description": text(C4Model.Limits.description),
+                    "instances": ["type": "array", "items": c4ID, "description": "Element IDs running here. Leave empty for an infrastructure node."],
+                    "count": ["type": "integer", "minimum": 1, "maximum": .int(C4Model.Limits.instanceCount), "description": "Identical nodes, such as 3 replicas."],
+                    "properties": c4Properties
+                ], required: ["id", "name"])],
+                "relationships": ["type": "array", "maxItems": .int(C4Model.Limits.viewRelationships), "items": c4Relationship(required: ["from", "to", "label"]),
+                                  "description": "Extra relationships whose ends are infrastructure nodes or deployed element IDs. A node that holds instances or nodes is a boundary and cannot be an end."]
+            ], required: ["id", "title", "nodes"])],
+            "summary": ["type": "string", "maxLength": .int(C4Model.Limits.summary), "description": "What the system in scope is for and its main responsibilities."],
+            "assumptions": ["type": "array", "maxItems": .int(C4Model.Limits.assumptions), "items": text(C4Model.Limits.assumption)],
+            "decisions": ["type": "array", "maxItems": .int(C4Model.Limits.decisions), "description": "Architecture decision records.", "items": object([
+                "id": ["type": "string", "minLength": 1, "maxLength": 64], "title": text(200),
+                "status": ["enum": ["proposed", "accepted", "superseded", "deprecated"]], "date": text(40),
+                "context": text(C4Model.Limits.decisionText), "decision": text(C4Model.Limits.decisionText),
+                "consequences": text(C4Model.Limits.decisionText)
+            ], required: ["id", "title", "decision"])],
+            "risks": ["type": "array", "maxItems": .int(C4Model.Limits.risks), "description": "Gaps, risks and recommendations.", "items": object([
+                "title": text(200), "description": text(C4Model.Limits.decisionText),
+                "severity": ["enum": ["low", "medium", "high"]], "recommendation": text(C4Model.Limits.decisionText)
+            ], required: ["title", "description"])],
+            "notes": ["type": "array", "maxItems": .int(C4Model.Limits.notes), "description": "Free sections, such as cross-cutting concerns or a traceability table, in Markdown.", "items": object([
+                "title": text(200), "body": text(C4Model.Limits.noteBody)
+            ], required: ["title", "body"])]
+        ]
     }
     private static var id: Value { ["type": "string", "format": "uuid"] }
     private static var title: Value { ["type": "string", "minLength": 1, "maxLength": 100] }
@@ -228,71 +288,54 @@ struct DiagramTools: Sendable {
                 result = saved.json(settings: settings)
             case "create_c4_model":
                 arguments = try withFileArguments(arguments)
-                let model = try JSONDecoder().decode(C4Model.self, from: JSONEncoder().encode(arguments))
                 var source = arguments
                 for key in ["id", "revision", "dryRun", "path"] { source.removeValue(forKey: key) }
-                let sourceObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(source))
-                func views(_ built: [C4Model.View], _ url: URL) -> [[String: String]] {
-                    built.map { view in
-                        ["level": view.level, "scope": view.scope, "name": view.name, "frameId": view.frameID,
-                         "editorURL": url.appending(queryItems: [.init(name: "element", value: view.frameID)]).absoluteString]
+                guard let sourceObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(source)) as? [String: Any] else {
+                    throw LocalError("Provide the model's fields as an object.")
+                }
+                result = try buildC4(sourceObject, library: library, settings: settings, id: arguments["id"].map { try identifier($0) },
+                                     revision: revision(arguments["revision"]), dryRun: boolean("dryRun", from: arguments))
+            case "update_c4_model":
+                let id = try identifier(arguments["id"])
+                let record = try library.load(id)
+                let stored = try C4Model.stored(in: record.scene)
+                func object(_ key: String) throws -> [String: Any]? {
+                    guard let value = arguments[key] else { return nil }
+                    guard let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] else {
+                        throw LocalError("\(key) must be an object.")
                     }
+                    return object
                 }
-                if try boolean("dryRun", from: arguments) {
-                    let url = settings.diagramURL(UUID())
-                    let built = try model.build(editorURL: url, source: sourceObject)
-                    let warnings = SceneLint.warnings(in: built.scene)
-                    result = ["dryRun": true, "views": views(built.views, url).map { $0.filter { $0.key != "editorURL" } }, "warnings": warnings]
-                    break
+                let (patched, report) = try C4Patch.apply(set: object("set"), upsert: object("upsert"), remove: object("remove"), to: stored.source)
+                let current = try revision(arguments["revision"]) ?? record.summary.revision
+                guard current == record.summary.revision else {
+                    throw LocalError("The diagram changed after revision \(current); its current revision is \(record.summary.revision). Read it again with get_c4_model and resend the update.")
                 }
-                var listed: [[String: String]] = []
-                let saved = try library.save(title: model.title, id: arguments["id"].map { try identifier($0) },
-                                             revision: revision(arguments["revision"])) { id in
-                    let url = settings.diagramURL(id)
-                    let built = try model.build(editorURL: url, source: sourceObject)
-                    listed = views(built.views, url)
-                    return built.scene
-                }
-                result = saved.json(settings: settings)
-                result["views"] = listed
-                result["editorURL"] = listed.first?["editorURL"]
+                result = try buildC4(patched, library: library, settings: settings, id: id, revision: current,
+                                     dryRun: boolean("dryRun", from: arguments))
+                result["changed"] = report.changed
+                result["removed"] = report.removed
             case "get_c4_model":
                 let record = try library.load(try identifier(arguments["id"]))
-                guard let root = try JSONSerialization.jsonObject(with: record.scene) as? [String: Any],
-                      let elements = root["elements"] as? [[String: Any]],
-                      let stored = elements.lazy.compactMap({ ($0["customData"] as? [String: Any])?["c4Model"] }).first else {
-                    throw LocalError("This diagram was not made by create_c4_model, or its model was removed. Use describe_diagram to read its content.")
-                }
-                let data = try JSONSerialization.data(withJSONObject: stored, options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
-                let model = try JSONDecoder().decode(C4Model.self, from: data)
+                let stored = try C4Model.stored(in: record.scene)
                 let format = try arguments["format"].map { value -> C4Model.ExportFormat in
                     guard let text = value.stringValue, let format = C4Model.ExportFormat(rawValue: text) else {
-                        throw LocalError("format must be json, structurizr, plantuml or mermaid.")
+                        throw LocalError("format must be " + C4Model.ExportFormat.allCases.map(\.rawValue).joined(separator: ", ") + ".")
                     }
                     return format
                 } ?? .json
-                let text: String
-                var views: [[String: String]]?
-                switch format {
-                case .json: text = String(decoding: data, as: UTF8.self) + "\n"
-                case .structurizr: text = try model.structurizr()
-                case .plantuml:
-                    let exported = try model.plantuml()
-                    views = exported.map { ["frameId": $0.frameID, "name": $0.name, "text": $0.text] }
-                    text = exported.map(\.text).joined(separator: "\n")
-                case .mermaid: text = try model.mermaidMarkdown()
-                }
+                let text = try stored.model.text(format, source: stored.source)
                 result = ["id": record.summary.id.uuidString.lowercased(), "revision": record.summary.revision, "format": format.rawValue,
-                          "note": "This is the model as last sent to create_c4_model; edits made by hand in the editor are not included."]
+                          "note": "This is the model stored in the diagram, as last set by create_c4_model or update_c4_model; layout edits made by hand in the editor are not part of it."]
                 if let raw = arguments["path"] {
                     let file = try fileURL(raw, extensions: ["json", "dsl", "puml", "md", "mmd", "txt"])
                     try FolderAccess(workspace: workspace).writeFile(Data(text.utf8), to: file, overwrite: try boolean("overwrite", from: arguments))
                     result["path"] = file.path
                     result["bytes"] = text.utf8.count
                 } else if format == .json {
-                    result["model"] = try JSONSerialization.jsonObject(with: data)
-                } else if let views {
-                    result["views"] = views
+                    result["model"] = stored.source
+                } else if format == .plantuml {
+                    result["views"] = try stored.model.plantuml().map { ["frameId": $0.frameID, "name": $0.name, "text": $0.text] }
                 } else {
                     result["text"] = text
                 }
@@ -346,7 +389,7 @@ struct DiagramTools: Sendable {
             default:
                 throw LocalError("Unknown Excalidraw tool.")
             }
-            if ["create_diagram", "create_c4_model", "save_scene", "import_file"].contains(request.name), result["dryRun"] == nil,
+            if ["create_diagram", "create_c4_model", "update_c4_model", "save_scene", "import_file"].contains(request.name), result["dryRun"] == nil,
                let id = (result["id"] as? String).flatMap(UUID.init(uuidString:)) {
                 let warnings = SceneLint.warnings(in: try library.load(id).scene)
                 if !warnings.isEmpty { result["warnings"] = warnings }
@@ -358,6 +401,45 @@ struct DiagramTools: Sendable {
         } catch {
             return response(error.localizedDescription, failed: true)
         }
+    }
+
+    /// Decodes, draws and (unless dryRun) saves a C4 model, returning its views and warnings.
+    private func buildC4(_ source: [String: Any], library: DiagramLibrary, settings: ServerSettings, id: UUID?, revision: String?,
+                         dryRun: Bool) throws -> [String: Any] {
+        let model: C4Model
+        do {
+            model = try JSONDecoder().decode(C4Model.self, from: JSONSerialization.data(withJSONObject: source))
+        } catch let error as DecodingError {
+            throw LocalError("Invalid C4 model: " + Self.describe(error))
+        }
+        func views(_ built: [C4Model.View], _ url: URL, links: Bool) -> [[String: String]] {
+            built.map { view in
+                var item = ["level": view.level, "scope": view.scope, "name": view.name, "frameId": view.frameID]
+                if links { item["editorURL"] = url.appending(queryItems: [.init(name: "element", value: view.frameID)]).absoluteString }
+                return item
+            }
+        }
+        if dryRun {
+            let url = settings.diagramURL(UUID())
+            let built = try model.build(editorURL: url, source: source)
+            return ["dryRun": true, "views": views(built.views, url, links: false), "warnings": SceneLint.warnings(in: built.scene),
+                    "indexFrameId": C4Model.indexFrameID]
+        }
+        var listed: [[String: String]] = []
+        var index = ""
+        let saved = try library.save(title: model.title, id: id, revision: revision) { id in
+            let url = settings.diagramURL(id)
+            let built = try model.build(editorURL: url, source: source)
+            listed = views(built.views, url, links: true)
+            index = url.appending(queryItems: [.init(name: "element", value: C4Model.indexFrameID)]).absoluteString
+            return built.scene
+        }
+        var result = saved.json(settings: settings)
+        result["views"] = listed
+        result["editorURL"] = listed.first?["editorURL"]
+        result["indexFrameId"] = C4Model.indexFrameID
+        result["indexURL"] = index
+        return result
     }
 
     private func response(_ message: String, failed: Bool = false) -> CallTool.Result {

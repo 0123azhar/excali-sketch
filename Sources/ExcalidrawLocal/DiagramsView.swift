@@ -56,7 +56,17 @@ struct DiagramsView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Export…") { model.exportDiagram(diagram) }
+            Menu("Export") {
+                Button("Excalidraw File…") { model.exportDiagram(diagram) }
+                Divider()
+                Text("C4 model diagrams")
+                Button("Architecture Document (Markdown)…") { model.exportC4(diagram, format: .document) }
+                Button("Structurizr DSL…") { model.exportC4(diagram, format: .structurizr) }
+                Button("C4-PlantUML…") { model.exportC4(diagram, format: .plantuml) }
+                Button("Mermaid…") { model.exportC4(diagram, format: .mermaid) }
+                Button("Model JSON…") { model.exportC4(diagram, format: .json) }
+            }
+            .fixedSize()
             Button("Open") { model.openEditor(diagram.id) }.disabled(!model.isRunning)
         }
     }
